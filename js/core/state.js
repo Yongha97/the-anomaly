@@ -657,6 +657,9 @@ function resolveExpedition() {
     loot.food += bonus;
     expedition.outcomes.push({ type: "loot", title: "대성공 · 숨겨진 식량 창고", text: `정찰 중 식량 창고를 찾아 식량 ${bonus}을 추가로 챙겼다.` });
   }
+  const site = DESTINATION_GEAR[expedition.destination.id];
+  const found = site && Math.random() < site.chance * (1 - hunger * .5) ? grantGear(site.items) : null;
+  if (found) expedition.outcomes.push({ type: "loot", title: "장비 발견", text: `${expedition.destination.name}에서 ${found}을(를) 찾았다.` });
   if (hunger > 0) {
     expedition.outcomes.push({
       type: "hostile",
@@ -934,6 +937,7 @@ export function passDay() {
   homeMembers.forEach((member) => sections.crisis.push(...processBurnout(member, processedDay)));
   sections.crisis.push(...processDefectors(processedDay));
   sections.crisis.push(...processPettyTheft(processedDay));
+  sections.people.push(...processSlacking(homeMembers, processedDay));
   sections.crisis.push(...processMemberFights(processedDay));
   state.morale = state.members.length
     ? Math.round(state.members.reduce((sum, member) => sum + member.mood, 0) / state.members.length)
@@ -1298,6 +1302,8 @@ export function startFactionBattle(factionId) {
   faction.relation = Math.max(-100, faction.relation - 30);
   faction.retaliationDays = result.outcome === "victory" ? 5 : 3;
   faction.lastBattleDay = state.day;
+  const spoils = result.outcome === "victory" && Math.random() < .2 ? grantGear(PEOPLE_GEAR) : null;
+  if (spoils) consequence.notes.push(`${spoils} 노획.`);
   state.combatReport = { ...result, factionName: faction.name, notes: consequence.notes };
   state.logs.unshift({ day: state.day, type: result.outcome === "victory" ? "good" : "bad", text: `${faction.name} 전투: ${combatOutcomeName(result.outcome)}` });
   state.battleTeam = [];
@@ -1445,6 +1451,8 @@ function resolveExpeditionEventChoice(event, choiceId) {
   const consequence = applyCombatConsequences(members, result, faction.name);
   faction.relation = Math.max(-100, faction.relation - 35);
   faction.retaliationDays = 4;
+  const spoils = result.outcome === "victory" && Math.random() < .2 ? grantGear(PEOPLE_GEAR) : null;
+  if (spoils) consequence.notes.push(`${spoils} 노획.`);
   expedition.outcomes.push({ type: result.outcome === "victory" ? "good" : "hostile", title: `${contactLine(result.encounter)} 전투`, text: `${combatOutcomeName(result.outcome)} · ${describeAmmo(result.expectedAmmo, result.ammoUsed)} · ${consequence.notes.join(" ")}` });
   return { ok: true, type: result.outcome === "victory" ? "good" : "bad", message: `${faction.name}과(와) 전투했다.` };
 }
@@ -1524,6 +1532,8 @@ function resolveNightFight(event, allowGuns) {
   else if (hurt === "부상자는 없었다" && result.outcome !== "defeat") message = `총기를 허용하여 탄약 ${result.ammoUsed}발을 소모해 부상자 없이 ${held}.`;
   else if (hurt === "부상자는 없었다") message = `총기를 허용하여 탄약 ${result.ammoUsed}발을 소모했으나 ${held}.`;
   else message = `총기를 허용하여 탄약 ${result.ammoUsed}발을 소모해 ${held}. 그러나 ${hurt}.`;
+  const spoils = contact.kind !== "zombies" && result.outcome === "victory" && Math.random() < .15 ? grantGear(PEOPLE_GEAR) : null;
+  if (spoils) message += ` 달아난 자들이 떨군 ${spoils}을(를) 주웠다.`;
   return {
     ok: true,
     type: result.outcome === "victory" ? "good" : "bad",
@@ -1597,7 +1607,8 @@ function resolveBanditNight(contact, watchers, watchScore, day) {
     state.resources.ammo += ammo;
     state.resources.silver += silver;
     watchers.forEach((member) => applyMood(member, 2, "강도 검거", day));
-    return { type: "good", text: `${who}을 붙잡았다. 탄약 ${ammo}, 은 ${silver}을 압수했다.` };
+    const gear = Math.random() < .15 ? grantGear(PEOPLE_GEAR) : null;
+    return { type: "good", text: `${who}을 붙잡았다. 탄약 ${ammo}, 은 ${silver}을 압수했다.${gear ? ` ${gear}도 빼앗았다.` : ""}` };
   }
   if (margin >= 0) {
     watchers.forEach((member) => { member.fatigue = Math.min(100, member.fatigue + 5); });
@@ -2114,6 +2125,40 @@ function replaceRecruitOutcome(offer, outcome) {
 
 function barracksCapacity() {
   return 2 + state.facilities.find((facility) => facility.id === "barracks").level * 2;
+}
+
+// Weapons turn up at military-ish sites, and now and then off people you beat. Vests only at the army checkpoint.
+const DESTINATION_GEAR = {
+  checkpoint: { chance: .4, items: { pistol: 3, rifle: 2, vest: 2 } },
+  factory: { chance: .15, items: { pipe: 2, pistol: 1 } },
+  site: { chance: .1, items: { pipe: 1 } },
+};
+const PEOPLE_GEAR = { pipe: 3, pistol: 2, rifle: 1 };
+
+// Weighted pick of one item into the stores; returns its name for the message.
+function grantGear(weights) {
+  const entries = Object.entries(weights);
+  let roll = Math.random() * entries.reduce((sum, [, weight]) => sum + weight, 0);
+  const [itemId] = entries.find(([, weight]) => (roll -= weight) <= 0) ?? entries[entries.length - 1];
+  state.inventory[itemId] = (state.inventory[itemId] ?? 0) + 1;
+  return `${ITEMS[itemId].name} 1`;
+}
+
+// A freeloader's slacking gets noticed: a coworker loses patience and they quarrel. That is how the player finds out.
+function processSlacking(home, day) {
+  const notes = [];
+  home.filter((member) => member.freeloader && member.task !== "휴식").forEach((slacker) => {
+    const witnesses = home.filter((member) => member !== slacker);
+    if (!witnesses.length || Math.random() >= .35) return;
+    const witness = pick(witnesses);
+    applyMood(witness, -3, `${slacker.name}의 태만`, day);
+    witness.relationships[slacker.id] = Math.max(-100, (witness.relationships[slacker.id] ?? 0) - 4);
+    slacker.relationships[witness.id] = Math.max(-100, (slacker.relationships[witness.id] ?? 0) - 4);
+    const text = `${slacker.name}이(가) 일을 빼먹는 걸 보고 ${witness.name}과(와) 다툼이 일어났다.`;
+    notes.push(text);
+    state.logs.unshift({ day, type: "bad", text });
+  });
+  return notes;
 }
 
 // A hidden thief skims silver and food every few days while at home. Only the loss is noticed, not who did it.

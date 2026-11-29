@@ -20,6 +20,7 @@ import {
 } from "./relationship-system.js";
 import { createInventory, distributeGear, equipItem, equipmentBonus, unequipSlot } from "./equipment-system.js";
 import { ITEMS } from "../data/items.js";
+import { getLang } from "../i18n/translate.js";
 import { canHire, createFactions, tickFactions, tradeItem } from "./faction-system.js";
 import {
   contactLine,
@@ -55,6 +56,13 @@ export const STAT_KEYS = STAT_DEFINITIONS;
 
 const SURNAMES = ["김", "이", "박", "최", "정", "강", "조", "윤", "장", "임", "한", "오", "서", "신", "권", "황", "안", "송", "류", "홍", "전", "고", "문", "양", "손", "배", "백", "허", "유", "남", "심", "노", "하", "곽", "성", "차", "주", "우", "구", "나", "엄", "원", "천", "방", "공", "현", "함", "변", "염", "추", "도", "석", "설", "마", "길", "표", "명", "기", "반", "금", "옥", "맹", "탁", "편", "용"];
 const COMPOUND_SURNAMES = ["남궁", "선우", "제갈", "사공", "독고", "황보", "서문", "동방"];
+// English mode gets English names (names are stored in the save, so they don't change later).
+const EN_FIRST = {
+  male: ["Cole", "Eli", "Jonah", "Wade", "Silas", "Marcus", "Owen", "Reed", "Caleb", "Nate", "Theo", "Hank", "Grant", "Ruben", "Dale", "Victor", "Isaac", "Leon", "Ray", "Abel"],
+  female: ["Mara", "Tess", "June", "Nora", "Ada", "Iris", "Lena", "Ruth", "Hazel", "Vera", "Cora", "Faye", "Ivy", "Rosa", "Dana", "Greta", "Lydia", "Mae", "Wren", "Sadie"],
+};
+const EN_LAST = ["Hale", "Mercer", "Voss", "Crane", "Holt", "Barrow", "Ash", "Kemp", "Shaw", "Doyle", "Rourke", "Penn", "Graves", "Stone", "Lowell", "Finch", "Brandt", "Cole", "Reyes", "Okafor", "Novak", "Park", "Tanaka", "Ibarra"];
+
 const GIVEN_FIRST = ["도", "서", "하", "민", "지", "유", "태", "시", "가", "현", "로", "은", "재", "수", "해", "준", "아", "예", "채", "윤", "다", "소", "리", "보", "경", "세", "주", "연", "우", "이", "라", "온", "결", "담", "별", "늘", "찬", "호", "건", "율", "빈", "설", "나", "루", "미", "선", "정", "혜", "원", "진", "평", "용", "병", "명", "한"];
 const MALE_GIVEN_LAST = ["윤", "진", "우", "준", "원", "호", "혁", "민", "석", "현", "재", "성", "율", "건", "찬", "결", "후", "겸", "빈", "오", "한", "서", "람", "훈", "수", "기", "태", "명", "철", "식", "안", "하"];
 const FEMALE_GIVEN_LAST = ["아", "연", "린", "율", "은", "빈", "서", "희", "윤", "정", "원", "솔", "별", "담", "름", "채", "경", "주", "미", "나", "리", "온", "혜", "영", "진", "유", "란", "설", "비", "화"];
@@ -2377,6 +2385,12 @@ function rollGender() {
 }
 
 function createName(gender, excluded = []) {
+  if (getLang() === "en") {
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const name = `${pick(EN_FIRST[gender === "female" ? "female" : "male"])} ${pick(EN_LAST)}`;
+      if (!excluded.includes(name)) return name;
+    }
+  }
   const endings = gender === "female" ? FEMALE_GIVEN_LAST : MALE_GIVEN_LAST;
   for (let attempt = 0; attempt < 80; attempt += 1) {
     const surname = Math.random() < .08 ? pick(COMPOUND_SURNAMES) : pick(SURNAMES);

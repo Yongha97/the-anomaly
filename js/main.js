@@ -53,6 +53,7 @@ import { renderBase } from "./screens/base.js";
 import { combatReportModal, eventModal, eventResultModal, expeditionResultModal, recruitModal } from "./components/event-modal.js";
 import { mountFieldScene } from "./three/field-scene.js";
 import { clearSave, readNativeSave, readSave, writeSave } from "./core/save.js";
+import { applyDocumentLang, getLang, setLang, translateDom } from "./i18n/translate.js";
 import { mountEventScene } from "./three/event-scene.js";
 
 const app = document.querySelector("#app");
@@ -67,6 +68,7 @@ function render() {
   const state = getState();
   if (!state.started) {
     app.innerHTML = renderTitle();
+    translateDom(app);
     return;
   }
   const screen = screens[state.activeTab] || renderField;
@@ -88,12 +90,17 @@ function render() {
   if (sceneSlot) mountFieldScene(sceneSlot, state);
   const eventSlot = app.querySelector('[data-scene="event"]');  // only one modal with a scene is ever visible
   if (eventSlot) mountEventScene(eventSlot, state);
+  translateDom(app); // English mode: swap the visible Korean for English
 }
 
 function renderTitle() {
   const state = getState();
   return `
     <div class="app title-screen">
+      <div class="lang-switch" role="group" aria-label="Language" data-keep-text>
+        <button type="button" class="${getLang() === "ko" ? "active" : ""}" data-action="lang" data-value="ko">한국어</button>
+        <button type="button" class="${getLang() === "en" ? "active" : ""}" data-action="lang" data-value="en">English</button>
+      </div>
       <div class="title-logo">
         <small>SURVIVAL MANAGEMENT</small>
         <h1>더<br>어노말리</h1>
@@ -176,6 +183,7 @@ app.addEventListener("click", (event) => {
     "auto-equip": autoEquip,
     "reroll-start": rerollStartingMembers,
     "pass-day": () => { passDay(); window.scrollTo({ top: 0 }); },
+    lang: () => { setLang(value); if (!getState().started) rerollStartingMembers(); else render(); },
     continue: () => { const save = resumable; resumable = null; overwriteArmed = false; loadState(save); window.scrollTo({ top: 0 }); },
     "ask-new-game": () => armNewGame(true),
     "cancel-new-game": () => armNewGame(false),
@@ -231,6 +239,7 @@ subscribe(() => {
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSave(); });
 window.addEventListener("pagehide", flushSave);
 
+applyDocumentLang();
 subscribe(render);
 render();
 // Native app only: if localStorage was wiped but Preferences still has the run, offer it on the title screen.

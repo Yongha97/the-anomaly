@@ -365,6 +365,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: 12px;
 }
 .status-row b { color: #d8ddd2; font-size: 12px; text-align: right; font-weight: 600; }
+:root:lang(en) .status-row { grid-template-columns: 50px 1fr 68px; gap: 6px; } /* English labels are longer */
 .bar { height: 3px; background: #313831; overflow: hidden; }
 .bar i { height: 100%; display: block; background: var(--green); }
 .bar.fatigue i { background: var(--orange); }
@@ -427,6 +428,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .member-more summary::-webkit-details-marker { display: none; }
 .member-more summary::after { content: "펼치기 ▾"; color: var(--muted); font-size: 12px; font-weight: 600; }
 .member-more[open] summary::after { content: "접기 ▴"; }
+:root:lang(en) .member-more summary::after { content: "Expand ▾"; }
+:root:lang(en) .member-more[open] summary::after { content: "Collapse ▴"; }
+.lang-switch { position: relative; z-index: 2; display: flex; justify-content: flex-end; gap: 6px; margin: 12px 0 0; }
+.lang-switch button { min-height: 44px; padding: 8px 14px; color: var(--muted); background: rgba(21,26,22,.85); border: 1px solid var(--line); font-size: 13px; font-weight: 700; }
+.lang-switch button.active { color: var(--text); border-color: var(--green); }
 .member-more .stat-strip { margin: 0 12px 10px; }
 /* Recommendation buttons: the one-tap helper on busy screens, so make them stand out. */
 .recommend {

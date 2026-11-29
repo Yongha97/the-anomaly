@@ -207,6 +207,7 @@ const initialState = () => {
   factions: createFactions(),
   inventory: createInventory(),
   pendingEvent: null,
+  eventResult: null,
   eventCooldowns: {},
   eventHistory: [],
   uiView: { type: "base" },
@@ -449,6 +450,7 @@ export function launchExpedition() {
     carryCapacity: state.squad.length * (2 + destination.days),
     outcomes: [],
     deadIds: [],
+    recruitedIds: [],
     loot: { food: 0, material: 0, medicine: 0, ammo: 0 },
   };
   state.squad.forEach((id) => {
@@ -605,8 +607,6 @@ function finalizeExpeditionResult() {
   const expedition = state.expedition;
   if (!expedition) return;
   expedition.status = "complete";
-  const summary = expedition.outcomes.map((outcome) => outcome.title).join(", ");
-  state.logs.unshift({ day: state.day, type: expedition.deadIds.length ? "bad" : "good", text: `${expedition.destination.name} 원정 결과: ${summary}` });
 }
 
 export function finishExpedition() {
@@ -630,7 +630,14 @@ export function finishExpedition() {
     successor.leader = true;
     successor.history.push(`${state.day}일 차, 사망한 리더의 뒤를 이어 세력 리더가 되었다.`);
   }
-  state.logs.unshift({ day: state.day, type: "good", text: `${names} 원정대가 거점으로 복귀했다.` });
+  const loot = Object.entries(state.expedition.loot)
+    .filter(([, amount]) => amount > 0)
+    .map(([resource, amount]) => `${RESOURCE_NAMES[resource]} ${amount}`)
+    .join(", ");
+  state.logs.unshift({ day: state.day, type: "good", text: `${state.expedition.destination.name} 원정대(${names}) 복귀${loot ? ` · ${loot} 확보` : ""}` });
+  state.expedition.outcomes
+    .filter((outcome) => ["death", "injury"].includes(outcome.type))
+    .forEach((outcome) => state.logs.unshift({ day: state.day, type: "bad", text: `원정 중 ${outcome.title} · ${outcome.text}` }));
   state.expedition = null;
   state.squad = [];
   state.expeditionLeaderId = null;
@@ -793,6 +800,7 @@ export function resolvePendingEvent(choiceId) {
     }
     state.lastNight = { type: result.type === "good" ? "good" : "bad", text: result.message };
     state.logs.unshift({ day: state.day, type: result.type ?? "", text: result.message });
+    state.eventResult = { source: event.source, title: event.title, type: result.type, text: result.message };
     state.pendingEvent = null;
     notify();
     return;
@@ -800,6 +808,7 @@ export function resolvePendingEvent(choiceId) {
   const definition = eventDefinition(event.id);
   if (!definition?.choices.some((choice) => choice.id === choiceId)) return;
 
+  const outcomesBefore = state.expedition?.outcomes.length ?? 0;
   const result = event.source === "expedition"
     ? resolveExpeditionEventChoice(event, choiceId)
     : resolveBaseEventChoice(event, choiceId);
@@ -813,8 +822,20 @@ export function resolvePendingEvent(choiceId) {
   state.eventHistory = state.eventHistory.slice(0, 30);
   setEventCooldown(state.eventCooldowns, event.id, state.day, definition.cooldown ?? 3);
   state.logs.unshift({ day: state.day, type: result.type ?? "", text: result.message });
+  state.eventResult = {
+    source: event.source,
+    title: event.title,
+    type: result.type,
+    text: result.message,
+    lines: event.source === "expedition" ? state.expedition.outcomes.slice(outcomesBefore) : [],
+  };
   state.pendingEvent = null;
   if (event.source === "expedition") finalizeExpeditionResult();
+  notify();
+}
+
+export function closeEventResult() {
+  state.eventResult = null;
   notify();
 }
 
@@ -1719,6 +1740,7 @@ export function acceptRecruit() {
   }
 
   state.members.push(member);
+  if (offer.source === "expedition") state.expedition?.recruitedIds.push(member.id);
   ensureRelationshipsFor(member, state.members);
   const text = affiliation.id
     ? `${member.name}을(를) 받아들였다. ${affiliation.name} 관계가 적대로 떨어졌다.`
@@ -1885,8 +1907,9 @@ function createAppearance(gender = "male") {
   return {
     skin: random(1, 4),
     hair: female ? random(6, 10) : random(1, 5),
+    hairColor: random(1, 8), // index into the hair palette in js/three/models.js
     beard: female ? 0 : random(0, BEARD_NAMES.length - 1),
-    eyes: random(1, 4),
+    eyes: random(1, 6), // shapes are drawn in faceMeshes, js/three/models.js
     mouth: random(1, 4),
     outfit: random(1, 5),
   };

@@ -1,5 +1,5 @@
 import { getState } from "../core/state.js";
-import { characterHtml, escapeHtml, memberCard } from "../components/common.js";
+import { escapeHtml, memberCard } from "../components/common.js";
 
 export function renderField() {
   const state = getState();
@@ -22,22 +22,15 @@ export function renderField() {
 
       <section class="panel">
         <div class="scene">
-          <div class="moon"></div><div class="skyline"></div><div class="ground"></div>
-          ${compoundMarkup(state)}
-          ${state.members.filter((member) => member.task !== "원정").map((member, index) => `
-            <div class="worker" style="--delay:-${index * 2.1}s">
-              <div class="worker-face">${characterHtml(member, "scene-character")}</div>
-              <small>${escapeHtml(member.name)} · ${escapeHtml(member.task)}</small>
-            </div>
-          `).join("")}
+          <div class="scene-3d" data-scene="field"><div class="scene-labels"></div></div>
           <div class="scene-info"><span class="badge">거점 안정</span><span class="badge">소음 낮음</span></div>
         </div>
-        <div class="alert ${state.lastNight?.type === "good" ? "good" : ""}">
-          <span>◆</span>
-          <div>
-            <strong>경계의 전투·정찰이 높을수록 안전한 밤을 보낼 수 있습니다.</strong>
-            ${state.lastNight ? `<br>${escapeHtml(state.lastNight.text)}` : ""}
-          </div>
+        <div class="briefing">
+          <div class="briefing-head"><span class="eyebrow">SITUATION</span><b>현장 요약</b></div>
+          <ul>
+            ${briefing(state).map(({ tone, text }) => `<li class="${tone}">${escapeHtml(text)}</li>`).join("")}
+          </ul>
+          <small>경계의 전투·정찰이 높을수록 안전한 밤을 보낼 수 있습니다.</small>
         </div>
       </section>
 
@@ -63,31 +56,49 @@ export function renderField() {
   `;
 }
 
-function compoundMarkup(state) {
-  const level = (id) => state.facilities.find((item) => item.id === id).level;
-  const tier = (value) => (value <= 0 ? 0 : value >= 3 ? 2 : 1);
-  const yard = [
-    ["farm", "농지", `<i class="soil"></i><i class="sprout"></i><i class="sprout s2"></i>`],
-    ["barracks", "막사", `<i class="roof"></i><i class="shell"></i><i class="door"></i><i class="win"></i><i class="win r"></i>`],
-    ["kitchen", "주방", `<i class="chimney"></i><i class="roof"></i><i class="shell"></i><i class="pot"></i>`],
-    ["clinic", "의무실", `<i class="roof"></i><i class="shell"></i><i class="cross"></i><i class="win"></i>`],
-    ["workshop", "공방", `<i class="chimney"></i><i class="roof"></i><i class="shell"></i><i class="forge"></i>`],
-  ];
-  const structureHtml = ([id, name, parts]) => `
-    <div class="structure ${id} t-${tier(level(id))}" aria-label="${name} ${level(id)}단계">
-      ${parts}<em>${name} ${level(id)}</em>
-    </div>
-  `;
-  return `
-    <div class="fence lv-${level("wall")}" aria-label="방벽 ${level("wall")}단계">
-      <i class="rail"></i><i class="gate"></i><i class="lamp"></i><em>방벽 ${level("wall")}</em>
-    </div>
-    <div class="yard">
-      ${yard.slice(0, 3).map(structureHtml).join("")}
-      <div class="firepit" aria-hidden="true"><i></i></div>
-      ${yard.slice(3).map(structureHtml).join("")}
-    </div>
-  `;
+const TONE_ORDER = { bad: 0, warn: 1, good: 2, info: 3 };
+
+// The most important things to know right now: what just happened, who is hurting, and what is running out.
+function briefing(state) {
+  const recent = (day) => day >= state.day - 1;
+  const items = [];
+  if (state.lastNight) items.push({ tone: state.lastNight.type === "good" ? "good" : "bad", text: `지난밤 · ${state.lastNight.text}` });
+
+  state.logs
+    .filter((log) => recent(log.day) && (log.type === "bad" || log.type === "good") && log.text !== state.lastNight?.text)
+    .slice(0, 4)
+    .forEach((log) => items.push({ tone: log.type, text: log.text }));
+
+  // Group recent mood drops by cause: "○○ 사망 · 3명 무드 하락".
+  const moodHits = {};
+  state.members.forEach((member) => (member.moodNotes ?? [])
+    .filter((note) => recent(note.day) && note.amount < 0)
+    .forEach((note) => { moodHits[note.reason] = (moodHits[note.reason] ?? 0) + 1; }));
+  Object.entries(moodHits)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 2)
+    .forEach(([reason, count]) => items.push({ tone: count >= 2 ? "bad" : "warn", text: `${reason} · ${count}명 무드 하락` }));
+
+  const injured = state.members.filter((member) => member.injuries?.length);
+  if (injured.length) {
+    const list = injured.map((member) => `${member.name}(${member.injuries.map((injury) => `${injury.name} ${Math.ceil(injury.daysRemaining ?? 0)}일`).join(", ")})`);
+    items.push({ tone: "warn", text: `부상 치료 중 · ${list.join(", ")}` });
+  }
+  const burnout = state.members.filter((member) => member.burnoutDays > 0);
+  if (burnout.length) items.push({ tone: "bad", text: `번아웃 · ${burnout.map((member) => member.name).join(", ")} 휴식 필요` });
+  if (state.members.length && state.morale < 45) items.push({ tone: "warn", text: `사기 저하 · 사기 ${state.morale}, 다툼과 이탈 위험이 커집니다` });
+  const home = state.members.filter((member) => member.task !== "원정").length;
+  const foodDays = home ? Math.floor(state.resources.food / home) : Infinity;
+  if (foodDays < 3) items.push({ tone: foodDays < 1 ? "bad" : "warn", text: `식량 ${state.resources.food} · ${foodDays}일치 남음` });
+  Object.values(state.factions)
+    .filter((faction) => faction.retaliationDays > 0)
+    .forEach((faction) => items.push({ tone: "bad", text: `${faction.name} 보복 중 · ${faction.retaliationDays}일간 밤 습격 주의` }));
+
+  if (!items.length) return [{ tone: "info", text: "특별한 문제 없이 하루를 시작합니다." }];
+  return items
+    .map((item, index) => ({ ...item, index }))
+    .sort((a, b) => TONE_ORDER[a.tone] - TONE_ORDER[b.tone] || a.index - b.index)
+    .slice(0, 8);
 }
 
 function getGuide(state) {

@@ -4,6 +4,7 @@ import {
   closeReport,
   dismissGuide,
   closeCombatReport,
+  closeEventResult,
   autoEquip,
   equipMember,
   finishExpedition,
@@ -43,7 +44,9 @@ import { renderField } from "./screens/field.js";
 import { renderMembers } from "./screens/members.js";
 import { renderExpedition } from "./screens/expedition.js";
 import { renderBase } from "./screens/base.js";
-import { combatReportModal, eventModal, recruitModal } from "./components/event-modal.js";
+import { combatReportModal, eventModal, eventResultModal, expeditionResultModal, recruitModal } from "./components/event-modal.js";
+import { mountFieldScene } from "./three/field-scene.js";
+import { mountEventScene } from "./three/event-scene.js";
 
 const app = document.querySelector("#app");
 const screens = {
@@ -68,10 +71,16 @@ function render() {
       ${reportModal()}
       ${eventModal(state)}
       ${combatReportModal(state)}
+      ${eventResultModal(state)}
+      ${expeditionResultModal(state)}
       ${recruitModal(state)}
       ${toastView()}
     </div>
   `;
+  const sceneSlot = app.querySelector('[data-scene="field"]');
+  if (sceneSlot) mountFieldScene(sceneSlot, state);
+  const eventSlot = app.querySelector('[data-scene="event"]');  // only one modal with a scene is ever visible
+  if (eventSlot) mountEventScene(eventSlot, state);
 }
 
 function renderTitle() {
@@ -171,6 +180,7 @@ app.addEventListener("click", (event) => {
     "battle-tactic": () => setBattleTactic(value),
     "start-battle": () => startFactionBattle(faction),
     "close-combat-report": closeCombatReport,
+    "close-event-result": closeEventResult,
   };
   actions[action]?.();
 });

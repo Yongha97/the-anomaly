@@ -1,6 +1,7 @@
 import { getState, jobModLines, STAT_KEYS, TASKS } from "../core/state.js";
 import { fatigueLabel, moodLabel } from "../core/member-system.js";
 import { TRAIT_EFFECTS } from "../core/trait-system.js";
+import { portraitUrl } from "../three/portrait.js";
 
 export const escapeHtml = (value = "") => String(value)
   .replaceAll("&", "&amp;")
@@ -9,25 +10,9 @@ export const escapeHtml = (value = "") => String(value)
   .replaceAll('"', "&quot;");
 
 export function faceHtml(member, extraClass = "") {
-  const face = member.appearance ?? { skin: 1, hair: 1, eyes: 1, mouth: 1, outfit: 1, beard: 0 };
   return `
-    <div class="pixel-face skin-${face.skin} hair-${face.hair} eyes-${face.eyes} mouth-${face.mouth} beard-${face.beard ?? 0} ${extraClass}" aria-label="${escapeHtml(member.name)} 얼굴">
-      <i class="face-hair"></i>
-      <i class="face-beard"></i>
-      <i class="face-eyes"></i>
-      <i class="face-mouth"></i>
-    </div>
-  `;
-}
-
-export function characterHtml(member, extraClass = "") {
-  const appearance = member.appearance ?? { skin: 1, outfit: 1 };
-  return `
-    <div class="pixel-character skin-${appearance.skin} outfit-${appearance.outfit} ${extraClass}" aria-label="${escapeHtml(member.name)} 캐릭터">
-      ${faceHtml(member, "character-face")}
-      <i class="character-arms"></i>
-      <i class="character-body"></i>
-      <i class="character-legs"></i>
+    <div class="pixel-face face-3d ${extraClass}">
+      <img src="${portraitUrl(member.appearance)}" alt="${escapeHtml(member.name)} 얼굴">
     </div>
   `;
 }

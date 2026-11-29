@@ -1,12 +1,10 @@
 import { DESTINATIONS, getState } from "../core/state.js";
-import { characterHtml, escapeHtml } from "../components/common.js";
+import { escapeHtml } from "../components/common.js";
 import { expeditionBlockReason, getStat } from "../core/member-system.js";
 import { soloExpeditionOk } from "../core/trait-system.js";
 
 export function renderExpedition() {
   const state = getState();
-  if (state.expedition) return renderActiveExpedition(state);
-
   const destination = DESTINATIONS.find((item) => item.id === state.selectedDestination);
   const standardFood = destination.days * state.squad.length;
   const generousFood = Math.ceil(standardFood * 1.5);
@@ -117,57 +115,6 @@ export function renderExpedition() {
   `;
 }
 
-function renderActiveExpedition(state) {
-  const expedition = state.expedition;
-  const members = expedition.members.map((id) => state.members.find((member) => member.id === id));
-  const leader = members.find((member) => member.id === expedition.leaderId);
-  const riskLabels = { safe: "안전 우선", risky: "위험 감수" };
-  const recruitLabels = { active: "적극적", normal: "중간", passive: "소극적" };
-  return `
-    <main class="screen">
-      <div class="screen-title">
-        <div><p>EXPEDITION / ACTIVE</p><h1>${expedition.destination.name}</h1></div>
-        <p>위험 ${expedition.destination.danger}</p>
-      </div>
-      <section class="panel">
-        <div class="expedition-scene">
-          <div class="road"></div>
-          ${members.slice(0, 2).map((member) => `
-            <div class="runner"><div class="worker-face">${characterHtml(member, "scene-character")}</div><small>${escapeHtml(member.name)}</small></div>
-          `).join("")}
-          <div class="zombie">♟</div>
-          <div class="scene-info"><span class="badge">${expedition.status === "waiting" ? "사건 대응 중" : "원정 완료"}</span><span class="badge">적재 ${expedition.carryCapacity}</span></div>
-        </div>
-        <div class="panel-body">
-          <span class="eyebrow">EXPEDITION REPORT</span>
-          <h2 style="margin:5px 0;font-size:18px">원정 결과</h2>
-          <p style="color:var(--muted);font-size:10px;line-height:1.7">
-            리더 ${escapeHtml(leader.name)} · ${riskLabels[expedition.resolvedRisk]} · 영입 ${recruitLabels[expedition.resolvedRecruit]}
-          </p>
-          <div class="result-list">
-            ${expedition.outcomes.map((outcome) => `
-              <div class="result ${outcome.type}">
-                <span class="result-icon">${outcomeIcon(outcome.type)}</span>
-                <div><b>${escapeHtml(outcome.title)}</b><small>${escapeHtml(outcome.text)}</small></div>
-              </div>
-            `).join("")}
-          </div>
-          <button class="primary" style="margin-top:10px" data-action="finish-expedition" ${expedition.status !== "complete" || state.pendingRecruit ? "disabled" : ""}>${expedition.status === "waiting" ? "사건을 먼저 해결하세요" : state.pendingRecruit ? "영입 여부를 먼저 결정하세요" : "결과 확인 · 거점 복귀"}</button>
-        </div>
-      </section>
-      <section class="panel">
-        <div class="panel-head"><div><span class="eyebrow">PARTY</span><h2>원정대</h2></div></div>
-        <div class="panel-body squad-picks">
-          ${members.map((member) => {
-            const dead = expedition.deadIds.includes(member.id);
-            return `<div class="squad-pick ${dead ? "dead" : "selected"}"><div><b>${escapeHtml(member.name)}</b><small>${member.id === expedition.leaderId ? "원정 리더" : "대원"} · ${dead ? "사망" : `체력 ${member.hp}`}</small></div><span class="badge">${escapeHtml(member.trait)}</span></div>`;
-          }).join("")}
-        </div>
-      </section>
-    </main>
-  `;
-}
-
 function particle(name, withBatchim, withoutBatchim) {
   const code = name.charCodeAt(name.length - 1);
   if (code < 0xac00 || code > 0xd7a3) return withoutBatchim;
@@ -181,8 +128,3 @@ function policyButton(action, value, title, description, selectedValue, blocked 
     </button>
   `;
 }
-
-function outcomeIcon(type) {
-  return { loot: "▣", injury: "+", death: "×", recruit: "◇", hostile: "!", info: "·" }[type] ?? "·";
-}
-

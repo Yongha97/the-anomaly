@@ -7,6 +7,7 @@ export function eventModal(state) {
   return `
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="${escapeHtml(event.title)}">
       <section class="modal">
+        <div class="event-scene" data-scene="event" data-kind="event"></div>
         <div class="modal-head">
           <span class="eyebrow">${event.source === "expedition" ? "EXPEDITION EVENT" : event.source === "night" ? "NIGHT" : "BASE EVENT"}</span>
           <h2>${escapeHtml(event.title)}</h2>
@@ -49,18 +50,77 @@ export function combatReportModal(state) {
   `;
 }
 
+export function eventResultModal(state) {
+  const result = state.eventResult;
+  if (!result || state.report || state.combatReport) return "";
+  return `
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="${escapeHtml(result.title)} 결과">
+      <section class="modal">
+        <div class="modal-head">
+          <span class="eyebrow">${result.source === "expedition" ? "EXPEDITION RESULT" : result.source === "night" ? "NIGHT RESULT" : "EVENT RESULT"}</span>
+          <h2>${escapeHtml(result.title)}</h2>
+        </div>
+        <div class="modal-body">
+          <div class="log-list"><div class="log ${result.type === "good" || result.type === "bad" ? result.type : ""}">${escapeHtml(result.text)}</div></div>
+          ${result.lines?.length ? `<div class="result-list">${result.lines.map(outcomeRow).join("")}</div>` : ""}
+        </div>
+        <div class="modal-actions"><button class="primary" data-action="close-event-result">확인</button></div>
+      </section>
+    </div>
+  `;
+}
+
+export function expeditionResultModal(state) {
+  const expedition = state.expedition;
+  if (expedition?.status !== "complete" || state.report || state.combatReport || state.pendingEvent || state.eventResult || state.pendingRecruit) return "";
+  const members = expedition.members.map((id) => state.members.find((member) => member.id === id)).filter(Boolean);
+  const recruits = expedition.recruitedIds.map((id) => state.members.find((member) => member.id === id)).filter(Boolean);
+  const leader = members.find((member) => member.id === expedition.leaderId);
+  const riskLabels = { safe: "안전 우선", risky: "위험 감수" };
+  const recruitLabels = { active: "적극적", normal: "중간", passive: "소극적" };
+  return `
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="원정 결과">
+      <section class="modal">
+        <div class="event-scene" data-scene="event" data-kind="return"></div>
+        <div class="modal-head">
+          <span class="eyebrow">EXPEDITION REPORT</span>
+          <h2>${escapeHtml(expedition.destination.name)} 원정 결과</h2>
+          <p>리더 ${escapeHtml(leader?.name ?? "-")} · ${riskLabels[expedition.resolvedRisk] ?? ""} · 영입 ${recruitLabels[expedition.resolvedRecruit] ?? ""}</p>
+        </div>
+        <div class="modal-body">
+          <div class="result-list">${expedition.outcomes.map(outcomeRow).join("")}</div>
+          <div class="party-list">
+            ${members.map((member) => {
+              const dead = expedition.deadIds.includes(member.id);
+              const injured = !dead && member.injuries?.length;
+              const detail = dead ? "사망" : `체력 ${member.hp}${injured ? ` · ${member.injuries.map((injury) => injury.name).join(", ")}` : ""}`;
+              return partyRow(member, member.id === expedition.leaderId ? "원정 리더" : "대원", detail, dead ? "bad" : injured ? "hurt" : "");
+            }).join("")}
+            ${recruits.map((member) => partyRow(member, "신규 합류", `${member.gender === "female" ? "여" : "남"} · ${member.age}세 · ${member.background ?? ""}`, "new")).join("")}
+          </div>
+        </div>
+        <div class="modal-actions"><button class="primary" data-action="finish-expedition">확인 · 거점 복귀</button></div>
+      </section>
+    </div>
+  `;
+}
+
 export function recruitModal(state) {
   const offer = state.pendingRecruit;
-  if (!offer || state.report || state.combatReport || state.pendingEvent) return "";
+  if (!offer || state.report || state.combatReport || state.pendingEvent || state.eventResult) return "";
   const member = offer.member;
   const unknown = "알 수 없음";
+  const onExpedition = offer.source === "expedition" && state.expedition;
   return `
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="영입 검토">
       <section class="modal">
+        ${onExpedition ? `<div class="event-scene" data-scene="event" data-kind="recruit"></div>` : ""}
         <div class="modal-head">
-          <span class="eyebrow">RECRUIT</span>
-          <h2>영입 검토</h2>
-          <p>바로 받아들이지 않습니다. 확인된 정보만 보고 결정하세요.</p>
+          <span class="eyebrow">${onExpedition ? "EXPEDITION · NEW ENCOUNTER" : "RECRUIT"}</span>
+          <h2>${onExpedition ? "생존자 발견" : "영입 검토"}</h2>
+          <p>${onExpedition
+            ? `${escapeHtml(state.expedition.destination.name)}에서 ${escapeHtml(offer.foundBy)}이(가) 따로 마주친 생존자입니다. 앞선 사건과는 별개입니다. 확인된 정보만 보고 결정하세요.`
+            : "바로 받아들이지 않습니다. 확인된 정보만 보고 결정하세요."}</p>
         </div>
         <div class="modal-body recruit-sheet">
           <div class="recruit-head">
@@ -90,5 +150,18 @@ export function recruitModal(state) {
   `;
 }
 
+const partyRow = (member, role, detail, tone) => `
+  <div class="party-row ${tone}">
+    ${faceHtml(member, "small-face")}
+    <div><b>${escapeHtml(member.name)} <em>${role}</em></b><small>${escapeHtml(detail)}</small></div>
+  </div>
+`;
+const outcomeRow = (outcome) => `
+  <div class="result ${outcome.type}">
+    <span class="result-icon">${outcomeIcon(outcome.type)}</span>
+    <div><b>${escapeHtml(outcome.title)}</b><small>${escapeHtml(outcome.text)}</small></div>
+  </div>
+`;
+const outcomeIcon = (type) => ({ loot: "▣", injury: "+", death: "×", recruit: "◇", hostile: "!", info: "·" }[type] ?? "·");
 const outcomeName = (outcome) => ({ victory: "승리", retreat: "퇴각", defeat: "패배" }[outcome] ?? outcome);
 const resourceName = (key) => ({ food: "식량", material: "자재", medicine: "의약품", ammo: "탄약", silver: "은" }[key] ?? key);

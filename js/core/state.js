@@ -19,6 +19,7 @@ import {
   traitsClash,
 } from "./relationship-system.js";
 import { createInventory, distributeGear, equipItem, equipmentBonus, unequipSlot } from "./equipment-system.js";
+import { ITEMS } from "../data/items.js";
 import { canHire, createFactions, tickFactions, tradeItem } from "./faction-system.js";
 import {
   contactLine,
@@ -700,10 +701,13 @@ export function passDay() {
   const watchers = counts["경계"];
   const watchScore = watchers.reduce((sum, member) => sum + effectiveStat(member, "combat") + effectiveStat(member, "scouting") * .5, 0);
   const contact = rollNightContact(processedDay, state.factions, watchScore);
-  const nightEvent = contact ? createNightEvent(contact, watchers) : null;
-  const nightText = contact ? "방벽 밖에서 기척이 있다. 대응을 정해야 한다." : "어젯밤은 조용히 지나갔다.";
-  const nightType = contact ? "bad" : "good";
-  if (!contact) state.lastNight = { type: "good", text: nightText };
+  // Bandits are settled by the watch on the spot (no choice for the player); everything else waits for a decision.
+  const banditResult = contact?.kind === "bandits" ? resolveBanditNight(contact, watchers, watchScore, processedDay) : null;
+  const nightEvent = contact && !banditResult ? createNightEvent(contact, watchers) : null;
+  const nightText = banditResult?.text ?? (contact ? "방벽 밖에서 기척이 있다. 대응을 정해야 한다." : "어젯밤은 조용히 지나갔다.");
+  const nightType = banditResult?.type ?? (contact ? "bad" : "good");
+  if (!nightEvent) state.lastNight = { type: nightType, text: nightText };
+  if (banditResult) state.eventResult = { source: "night", title: "밤의 강도", type: nightType, text: nightText, lines: [] };
 
   reportNotes.push(...applyTaskRelationshipMood(homeMembers, processedDay));
   homeMembers.forEach((member) => {
@@ -836,7 +840,7 @@ export function passDay() {
     ],
   };
   if (nightEvent) state.pendingEvent = nightEvent;
-  else {
+  else if (!banditResult) {
     const event = rollBaseEvent({
       day: state.day,
       members: state.members,
@@ -1281,7 +1285,7 @@ function createNightEvent(contact, watchers) {
     { id: "guns", label: "총기 허용 전투", hint: gunsHint, blocked: gunsBlocked },
   ];
   if (people) choices.push({ id: "persuade", label: "최대한 설득한다", hint: "리더십 판정. 실패하면 물자를 빼앗긴다" });
-  else choices.push({ id: "push", label: "좀비를 밖으로 밀어낸다", hint: "경계의 전투·정찰 판정. 피로 +10, 성공해도 긁힐 수 있고 무리가 크면 실패해 부상·물자 손실" });
+  else choices.push({ id: "push", label: "좀비를 밖으로 밀어낸다", hint: "경계의 전투·정찰 판정. 모두 피로(경계 +10, 나머지 +6), 성공해도 긁힐 수 있고 무리가 크면 실패해 부상·물자 손실" });
   return {
     id: "night_raid",
     source: "night",
@@ -1365,6 +1369,43 @@ function nightCasualtyText(notes) {
   return parts.length ? parts.join(", ") : "부상자는 없었다";
 }
 
+// Watch score + 2d6 against the bandits' strength + 4.
+function resolveBanditNight(contact, watchers, watchScore, day) {
+  const d1 = random(1, 6);
+  const d2 = random(1, 6);
+  const total = Math.round(watchScore) + d1 + d2;
+  const target = contact.power + 4;
+  const margin = total - target;
+  const roll = `경계 ${Math.round(watchScore)} + 주사위 ${d1}+${d2} = ${total} / 강도 ${target}`;
+  const who = `강도 ${contact.count}명`;
+  if (margin >= 4) {
+    const ammo = random(1, 3);
+    const silver = random(1, 3);
+    state.resources.ammo += ammo;
+    state.resources.silver += silver;
+    watchers.forEach((member) => applyMood(member, 2, "강도 검거", day));
+    return { type: "good", text: `${who}을 붙잡았다. 탄약 ${ammo}, 은 ${silver}을 압수했다. (${roll})` };
+  }
+  if (margin >= 0) {
+    watchers.forEach((member) => { member.fatigue = Math.min(100, member.fatigue + 5); });
+    return { type: "good", text: `${who}을 쫓아냈다. 잃은 것은 없다. (${roll})` };
+  }
+  const food = Math.min(state.resources.food, random(2, 4) + contact.count);
+  const material = Math.min(state.resources.material, random(1, 3));
+  state.resources.food -= food;
+  state.resources.material -= material;
+  const lost = [food && `식량 ${food}`, material && `자재 ${material}`].filter(Boolean).join(", ");
+  const stolenText = lost ? ` ${lost}을 도둑맞았다.` : "";
+  // Badly outmatched watchers who tried to stop them get hurt for it.
+  if (margin <= -6 && watchers.length) {
+    const victim = weightedPick(watchers, injuryChanceFactor);
+    const injury = createInjury(2, false);
+    const injuryResult = addInjury(victim, injury, random(6, 10), day);
+    return { type: "bad", text: `${who}을 잡으려다 실패했다. ${victim.name}이(가) 다쳤다(${injury.name}, 체력 ${injuryResult.damage}).${stolenText} (${roll})` };
+  }
+  return { type: "bad", text: `${who}을 놓쳤다.${stolenText} (${roll})` };
+}
+
 function resolveNightPush(event) {
   const contact = event.contact;
   if (contact.kind !== "zombies") return { ok: false, message: "사람 무리는 밀어낼 수 없습니다." };
@@ -1373,11 +1414,12 @@ function resolveNightPush(event) {
   const score = crew.reduce((sum, member) => sum + effectiveStat(member, "combat") + effectiveStat(member, "scouting") * .5, 0);
   // A big horde can't simply be shoved back, and even a clean push costs sweat and the odd scratch.
   const success = score + random(1, 6) >= contact.power * .9 + 2;
-  crew.forEach((member) => { member.fatigue = Math.min(100, member.fatigue + 10); });
+  // The whole shelter is up all night; the people actually holding the line tire the most.
+  nightFighters().forEach((member) => { member.fatigue = Math.min(100, member.fatigue + (crew.includes(member) ? 10 : 6)); });
   if (success) {
     const scratchChance = Math.min(.4, .2 + contact.count * .02);
     const scratched = crew.length && Math.random() < scratchChance ? weightedPick(crew, injuryChanceFactor) : null;
-    if (!scratched) return { ok: true, type: "good", message: "좀비를 밀쳐내 부상자 없이 밤을 넘겼다. 경계 인원이 지쳤다." };
+    if (!scratched) return { ok: true, type: "good", message: "좀비를 밀쳐내 부상자 없이 밤을 넘겼다. 밤새 깨어 있던 모두가 지쳤다." };
     const injury = createInjury(1, false);
     const injuryResult = addInjury(scratched, injury, random(3, 6), state.day);
     return { ok: true, type: "good", message: `좀비를 밀쳐냈지만 ${scratched.name}이(가) 긁혔다. ${injury.name}, 체력 ${injuryResult.damage}.` };
@@ -1889,6 +1931,7 @@ function createRecruitOffer({ source, affiliated, faction, foundBy }) {
 function processDefectors(day) {
   const notes = [];
   const leaving = new Set();
+  const escaped = new Set(); // got away: they keep the gear they wear
   state.members.filter((member) => member.defector && member.task !== "원정").forEach((plant) => {
     if (leaving.has(plant)) return;
     plant.defector.daysLeft -= 1;
@@ -1902,18 +1945,46 @@ function processDefectors(day) {
       && member.task !== "원정"
     ));
     const swayed = pickSwayed(plant, pool);
-    const group = [plant, ...swayed];
-    group.forEach((member) => leaving.add(member));
     const destination = faction?.name ?? "외부 세력";
+    if (faction) faction.relation = Math.max(-100, faction.relation - 12);
+
+    // A strong night watch can catch the spy at the gate: nothing is stolen and the swayed stay behind.
+    const watchScore = state.members
+      .filter((member) => member.task === "경계" && member !== plant && !swayed.includes(member))
+      .reduce((sum, member) => sum + effectiveStat(member, "combat") + effectiveStat(member, "scouting") * .5, 0);
+    if (Math.random() < Math.min(.6, watchScore * .04)) {
+      leaving.add(plant);
+      const text = `${plant.name}이(가) ${destination} 쪽 첩자였다. 창고를 털어 달아나려다 경계에 붙잡혀 빈손으로 쫓겨났다.${swayed.length ? ` 꼬드김에 넘어갔던 ${swayed.map((member) => member.name).join(", ")}은(는) 붙잡혀 남았다.` : ""}`;
+      notes.push(text);
+      state.logs.unshift({ day, type: "bad", text });
+      return;
+    }
+
+    const group = [plant, ...swayed];
+    group.forEach((member) => { leaving.add(member); escaped.add(member); });
+    const stolen = [];
+    const food = Math.floor(state.resources.food * (.2 + Math.random() * .15));
+    const ammo = Math.floor(state.resources.ammo * (.3 + Math.random() * .2));
+    state.resources.food -= food;
+    state.resources.ammo -= ammo;
+    if (food) stolen.push(`식량 ${food}`);
+    if (ammo) stolen.push(`탄약 ${ammo}`);
+    const stocked = Object.keys(state.inventory).filter((id) => state.inventory[id] > 0);
+    if (stocked.length) {
+      const itemId = pick(stocked);
+      state.inventory[itemId] -= 1;
+      stolen.push(`${ITEMS[itemId]?.name ?? itemId} 1`);
+    }
+    const loot = stolen.length ? ` 도망치며 ${stolen.join(", ")}을(를) 훔쳐 갔다.` : "";
     const text = swayed.length
-      ? `${plant.name}이(가) 처음부터 ${destination} 쪽 사람이었다. ${swayed.map((member) => member.name).join(", ")}을(를) 설득해 함께 도망쳤다.`
-      : `${plant.name}이(가) ${destination} 쪽 첩자였다. 야밤에 홀로 도망쳤다.`;
+      ? `${plant.name}이(가) 처음부터 ${destination} 쪽 사람이었다. ${swayed.map((member) => member.name).join(", ")}을(를) 설득해 함께 도망쳤다.${loot}`
+      : `${plant.name}이(가) ${destination} 쪽 첩자였다. 야밤에 홀로 도망쳤다.${loot}`;
     notes.push(text);
     state.logs.unshift({ day, type: "bad", text });
-    if (faction) faction.relation = Math.max(-100, faction.relation - 12);
   });
   if (!leaving.size) return notes;
-  leaving.forEach((member) => unequipSlot(member, null, state.inventory));
+  // Caught spies leave their gear behind; those who escaped take what they wear.
+  leaving.forEach((member) => { if (!escaped.has(member)) unequipSlot(member, null, state.inventory); });
   const ids = new Set([...leaving].map((member) => member.id));
   state.members = state.members.filter((member) => !ids.has(member.id));
   state.members.forEach((member) => {

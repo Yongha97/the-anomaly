@@ -65,10 +65,12 @@ export function rollNightContact(day, factions = {}, watchScore = 0) {
     });
   }
   const roll = Math.random();
-  // Quiet night: 55% with no watch, up to 90% with a strong watch.
-  const quietLine = Math.min(.9, .55 + quietBonus);
+  // Nothing at the wall: 57% with no watch, 78% with an average watch, up to 92% with a strong one.
+  // With an average watch that works out to about zombies 15%, bandits 5% of all nights.
+  const quietLine = Math.min(.92, .57 + quietBonus);
   if (roll < quietLine) return null;
-  if (roll < quietLine + .16) return rollContact({ situation: "bandits", day, danger: Math.max(2, danger) });
+  // Of the nights something does come, 1 in 4 is bandits and the rest are zombies.
+  if (roll < quietLine + (1 - quietLine) * .25) return rollContact({ situation: "bandits", day, danger: Math.max(2, danger) });
   return rollContact({ situation: "zombies", day, danger });
 }
 

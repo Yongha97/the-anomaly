@@ -5,7 +5,14 @@ import { itemIconUrl, portraitUrl } from "../three/portrait.js";
 
 export const itemIcon = (id, extraClass = "") => `<img class="item-icon ${extraClass}" src="${itemIconUrl(id)}" alt="">`;
 
-export const escapeHtml = (value = "") => String(value)
+// Resolve "이(가)"-style particle markers against the syllable before them (받침 or not).
+const PARTICLES = { "이(가)": ["이", "가"], "을(를)": ["을", "를"], "은(는)": ["은", "는"], "과(와)": ["과", "와"], "와(과)": ["과", "와"] };
+const finalConsonant = (syllable) => (syllable.charCodeAt(0) - 0xac00) % 28; // 0 = no 받침, 8 = ㄹ
+export const fixParticles = (text) => String(text)
+  .replace(/([가-힣])(이\(가\)|을\(를\)|은\(는\)|과\(와\)|와\(과\))/g, (_, syllable, marker) => syllable + PARTICLES[marker][finalConsonant(syllable) ? 0 : 1])
+  .replace(/([가-힣])\(으\)로/g, (_, syllable) => syllable + ([0, 8].includes(finalConsonant(syllable)) ? "로" : "으로"));
+
+export const escapeHtml = (value = "") => fixParticles(value)
   .replaceAll("&", "&amp;")
   .replaceAll("<", "&lt;")
   .replaceAll(">", "&gt;")
@@ -50,23 +57,23 @@ export function topBar() {
 export function bottomNav() {
   const active = getState().activeTab;
   const tabs = [
-    ["field", "현장"],
-    ["members", "생존자"],
-    ["expedition", "원정"],
-    ["base", "관리"],
+    ["field", "현장", '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>'],
+    ["members", "생존자", '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.8.7 3 2.5 3 5.2"/>'],
+    ["expedition", "원정", '<path d="M4 6.5 9 4l6 2.5L20 4v13.5L15 20l-6-2.5L4 20z"/><path d="M9 4v13.5M15 6.5V20"/>'],
+    ["base", "관리", '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 0 0 5.3-5.3l-2.4 2.4-2.6-.6-.6-2.6z"/>'],
   ];
   return `
     <nav class="bottom-nav" aria-label="주요 화면">
-      ${tabs.map(([id, label]) => `
-        <button class="nav-btn ${active === id ? "active" : ""}" data-action="tab" data-tab="${id}">
-          <i></i>${label}
+      ${tabs.map(([id, label, icon]) => `
+        <button class="nav-btn ${active === id ? "active" : ""}" data-action="tab" data-tab="${id}" ${active === id ? 'aria-current="page"' : ""}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>${label}
         </button>
       `).join("")}
     </nav>
   `;
 }
 
-export function memberCard(member, editable = true) {
+export function memberCard(member, editable = true, withStats = !editable) {
   const away = member.task === "원정";
   const statusText = [
     member.burnoutDays > 0 ? `번아웃 ${member.burnoutDays}일` : "",
@@ -88,11 +95,7 @@ export function memberCard(member, editable = true) {
           ${statusBar("무드", member.mood, moodLabel(member.mood), "mood")}
         </div>
         ${statusText ? `<div class="condition-line">${escapeHtml(statusText)}</div>` : ""}
-        ${!editable ? `
-          <div class="stat-strip">
-            ${STAT_KEYS.map(({ key, label }) => `<div class="stat"><span>${label}</span><b>${member.stats[key]}</b></div>`).join("")}
-          </div>
-        ` : ""}
+        ${withStats ? statStrip(member) : ""}
       </div>
       ${editable ? `
         <select class="task-select" data-action="assign" data-id="${member.id}" ${away || member.burnoutDays > 0 ? "disabled" : ""} aria-label="${escapeHtml(member.name)} 임무">
@@ -101,6 +104,14 @@ export function memberCard(member, editable = true) {
         </select>
       ` : `<span class="badge">${escapeHtml(member.task)}</span>`}
     </article>
+  `;
+}
+
+export function statStrip(member) {
+  return `
+    <div class="stat-strip">
+      ${STAT_KEYS.map(({ key, label }) => `<div class="stat"><span>${label}</span><b>${member.stats[key]}</b></div>`).join("")}
+    </div>
   `;
 }
 
@@ -159,7 +170,7 @@ export function reportModal() {
             ${Object.entries(report.deltas).map(([key, value]) => `
               <div class="delta">
                 <span>${labels[key]}</span>
-                <b class="${value < 0 ? "minus" : ""}">${value > 0 ? "+" : ""}${value}</b>
+                <b class="${value < 0 ? "minus" : value === 0 ? "zero" : ""}">${value > 0 ? "+" : ""}${value}</b>
               </div>
             `).join("")}
           </div>

@@ -3,7 +3,7 @@ import { STAT_KEYS } from "../core/state.js";
 
 export function eventModal(state) {
   const event = state.pendingEvent;
-  if (!event || state.report || state.combatReport) return "";
+  if (!event || state.report || state.combatReport || state.eventResult) return "";
   return `
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="${escapeHtml(event.title)}">
       <section class="modal">
@@ -89,6 +89,14 @@ export function expeditionResultModal(state) {
         </div>
         <div class="modal-body">
           <div class="result-list">${expedition.outcomes.map(outcomeRow).join("")}</div>
+          ${expedition.homeNotes ? `
+            <h3 class="brief-title">원정 중 거점 소식 · ${expedition.destination.days}일</h3>
+            <ul class="home-notes">
+              ${expedition.homeNotes.map((note) => `<li class="${note.type}">${escapeHtml(note.text)}</li>`).join("")}
+              ${expedition.quietNights ? `<li class="good">조용히 지나간 밤 ${expedition.quietNights}번</li>` : ""}
+              ${!expedition.homeNotes.length && !expedition.quietNights ? `<li>특별한 일은 없었다.</li>` : ""}
+            </ul>
+          ` : ""}
           <div class="party-list">
             ${members.map((member) => {
               const dead = expedition.deadIds.includes(member.id);

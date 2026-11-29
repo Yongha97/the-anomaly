@@ -1,5 +1,5 @@
 import { getState } from "../core/state.js";
-import { escapeHtml, faceHtml, itemIcon, memberCard } from "../components/common.js";
+import { escapeHtml, faceHtml, itemIcon, memberCard, statStrip } from "../components/common.js";
 import { relationshipLabel } from "../core/relationship-system.js";
 import { itemName } from "../core/equipment-system.js";
 import { ITEMS } from "../data/items.js";
@@ -33,7 +33,10 @@ function renderStatus(state) {
         <div class="panel-head"><div><span class="eyebrow">ALL MEMBERS</span><h2>전체 ${state.members.length}명</h2></div></div>
         <div class="panel-body member-list">${state.members.map((member) => `
           <div class="member-detail">
-            ${memberCard(member, false)}
+            ${memberCard(member, false, false)}
+            <details class="member-more">
+            <summary>능력치 · 관계 · 최근 대화</summary>
+            ${statStrip(member)}
             <div class="detail-section">
               <b>구성원 관계</b>
               <div class="relation-list">
@@ -52,6 +55,7 @@ function renderStatus(state) {
                 <small>${note.reason} · 무드 ${note.amount > 0 ? "+" : ""}${note.amount}</small>
               `).join("")}
             </div>
+            </details>
           </div>
         `).join("")}</div>
       </section>
@@ -59,7 +63,7 @@ function renderStatus(state) {
         <div class="panel-head"><div><span class="eyebrow">PERSONAL HISTORY</span><h2>최근 개인 기록</h2></div></div>
         <div class="panel-body log-list">
           ${state.members.flatMap((member) => member.history.slice(-1).map((history) => `
-            <div class="log"><b>${member.name}</b> · ${history}</div>
+            <div class="log"><b>${escapeHtml(member.name)}</b> · ${escapeHtml(history)}</div>
           `)).join("")}
         </div>
       </section>

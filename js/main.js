@@ -1,6 +1,8 @@
 import {
   assignTask,
   autoAssign,
+  autoSquad,
+  waitForExpedition,
   closeReport,
   dismissGuide,
   closeCombatReport,
@@ -32,6 +34,10 @@ import {
   setBattleTactic,
   setTab,
   startGame,
+  armNewGame,
+  loadState,
+  newGame,
+  snapshot,
   subscribe,
   toggleSquad,
   toggleBattleMember,
@@ -46,6 +52,7 @@ import { renderExpedition } from "./screens/expedition.js";
 import { renderBase } from "./screens/base.js";
 import { combatReportModal, eventModal, eventResultModal, expeditionResultModal, recruitModal } from "./components/event-modal.js";
 import { mountFieldScene } from "./three/field-scene.js";
+import { clearSave, readNativeSave, readSave, writeSave } from "./core/save.js";
 import { mountEventScene } from "./three/event-scene.js";
 
 const app = document.querySelector("#app");
@@ -92,6 +99,12 @@ function renderTitle() {
         <h1>더<br>어노말리</h1>
         <p>무너진 도시, 살아남은 사람들.<br>오늘의 선택이 내일의 공동체를 만듭니다.</p>
       </div>
+      ${resumable ? `
+        <section class="continue-card">
+          <div><span class="eyebrow">SAVED GAME</span><b>${escapeHtml(resumable.faction)} · ${resumable.day}일차</b><small>생존자 ${resumable.members.length}명 · 식량 ${resumable.resources.food}</small></div>
+          <button class="primary" type="button" data-action="continue">이어하기</button>
+        </section>
+      ` : ""}
       <form class="setup" id="start-form">
         <div class="field">
           <label for="faction">세력 이름</label>
@@ -115,7 +128,8 @@ function renderTitle() {
           `).join("")}
         </div>
         <button class="secondary reroll" type="button" data-action="reroll-start">↻ 다시 뽑기</button>
-        <button class="primary" type="submit">생존 시작</button>
+        ${resumable && overwriteArmed ? `<p class="overwrite-warn">◆ 새로 시작하면 ${resumable.day}일차 저장이 지워집니다. 한 번 더 누르면 시작합니다.</p>` : ""}
+        <button class="primary ${resumable && overwriteArmed ? "danger" : ""}" type="submit">${resumable ? (overwriteArmed ? "저장을 지우고 새로 시작" : "새 게임 시작") : "생존 시작"}</button>
       </form>
     </div>
   `;
@@ -124,6 +138,15 @@ function renderTitle() {
 app.addEventListener("submit", (event) => {
   if (event.target.id !== "start-form") return;
   event.preventDefault();
+  // Starting over when a save exists takes a second press, so a stray tap can't wipe a run.
+  if (resumable && !overwriteArmed) {
+    overwriteArmed = true;
+    render();
+    return;
+  }
+  resumable = null;
+  overwriteArmed = false;
+  clearSave();
   const data = new FormData(event.target);
   startGame({
     faction: data.get("faction"),
@@ -152,14 +175,20 @@ app.addEventListener("click", (event) => {
     "auto-assign": autoAssign,
     "auto-equip": autoEquip,
     "reroll-start": rerollStartingMembers,
-    "pass-day": passDay,
+    "pass-day": () => { passDay(); window.scrollTo({ top: 0 }); },
+    continue: () => { const save = resumable; resumable = null; overwriteArmed = false; loadState(save); window.scrollTo({ top: 0 }); },
+    "ask-new-game": () => armNewGame(true),
+    "cancel-new-game": () => armNewGame(false),
+    "confirm-new-game": () => { clearTimeout(saveTimer); saveTimer = null; clearSave(); resumable = null; newGame(); window.scrollTo({ top: 0 }); },
+    "auto-squad": autoSquad,
+    "wait-expedition": () => { waitForExpedition(); window.scrollTo({ top: 0 }); },
     destination: () => selectDestination(id),
     ration: () => setRationPlan(plan),
     "risk-policy": () => setRiskPolicy(value),
     "recruit-policy": () => setRecruitPolicy(value),
     squad: () => toggleSquad(id),
     launch: launchExpedition,
-    "finish-expedition": finishExpedition,
+    "finish-expedition": () => { finishExpedition(); window.scrollTo({ top: 0 }); },
     upgrade: () => upgradeFacility(id),
     "close-report": closeReport,
     "dismiss-guide": dismissGuide,
@@ -185,5 +214,24 @@ app.addEventListener("click", (event) => {
   actions[action]?.();
 });
 
+// Autosave: every state change once a run has started, batched so a burst of clicks writes once.
+let resumable = readSave()?.started ? readSave() : null;
+let overwriteArmed = false;
+let saveTimer = null;
+function flushSave() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (getState().started) writeSave(snapshot());
+}
+subscribe(() => {
+  if (!getState().started || saveTimer) return;
+  saveTimer = setTimeout(flushSave, 250);
+});
+// Phones can kill a backgrounded tab without warning: write immediately when the page is hidden.
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSave(); });
+window.addEventListener("pagehide", flushSave);
+
 subscribe(render);
 render();
+// Native app only: if localStorage was wiped but Preferences still has the run, offer it on the title screen.
+if (!resumable) readNativeSave().then((save) => { if (save?.started && !getState().started) { resumable = save; render(); } });

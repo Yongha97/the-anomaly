@@ -54,6 +54,20 @@ export function renderBase() {
           `).join("")}
         </div>
       </section>
+
+      <section class="panel">
+        <div class="panel-head"><div><span class="eyebrow">SAVE</span><h2>저장</h2></div></div>
+        <div class="panel-body">
+          <p class="save-note">진행 상황은 자동으로 저장됩니다. 앱을 닫았다가 열면 시작 화면에서 이어할 수 있습니다.</p>
+          ${state.newGameArmed ? `
+            <p class="overwrite-warn">◆ 지금 진행 중인 ${state.day}일차 기록을 버리고 처음부터 시작합니다. 되돌릴 수 없습니다.</p>
+            <div class="expel-actions">
+              <button class="secondary" data-action="cancel-new-game">취소</button>
+              <button class="expel-confirm" data-action="confirm-new-game">처음부터 시작</button>
+            </div>
+          ` : `<div class="expel-actions"><button class="secondary" data-action="ask-new-game">새 게임 시작</button></div>`}
+        </div>
+      </section>
     </main>
   `;
 }

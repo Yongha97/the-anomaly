@@ -177,13 +177,16 @@ const createMember = (id, name, age, trait, background, stats, leader = false, g
   history: ["공동체의 창립 멤버가 되었다."],
 });
 
+const SAVE_VERSION = 3;
+
 const initialState = () => {
   const members = [1, 2, 3].map((id) => createMember(id, "김도윤", 30, "냉정", "무직", createStats(), false, "male"));
   rollStartingParty(members);
   initializeRelationships(members);
   return {
-  schemaVersion: 2,
+  schemaVersion: SAVE_VERSION,
   started: false,
+  nextMemberId: 4,
   faction: "마지막 불씨",
   day: 1,
   morale: 67,
@@ -224,7 +227,7 @@ const initialState = () => {
   leaderShift: null,
   lastNight: null,
   logs: [
-    { day: 1, type: "good", text: "버려진 체육관에 작은 거점을 세웠다." },
+    { day: 1, type: "", text: "버려진 체육관에 작은 거점을 세웠다." },
     { day: 1, type: "", text: "근처에서 좀비의 울음소리가 들린다." },
   ],
   report: null,
@@ -237,8 +240,44 @@ const initialState = () => {
 
 let state = initialState();
 const listeners = new Set();
+const LOG_LIMIT = 100;
+const TRANSIENT_KEYS = ["toast", "newGameArmed"]; // UI-only, never saved
 
 export const getState = () => state;
+
+// What goes into the save: everything except UI-only flags, with the journal capped.
+export function snapshot() {
+  const data = { ...state, logs: state.logs.slice(0, LOG_LIMIT) };
+  TRANSIENT_KEYS.forEach((key) => delete data[key]);
+  return data;
+}
+
+// Bring an older save up to the current shape. Add a step here whenever SAVE_VERSION goes up.
+function migrate(saved) {
+  const data = { ...saved };
+  if ((data.schemaVersion ?? 0) < 3) {
+    data.nextMemberId = Math.max(0, ...data.members.map((member) => member.id)) + 1;
+    if (data.expedition) data.expedition.recruitedIds ??= [];
+  }
+  data.schemaVersion = SAVE_VERSION;
+  return data;
+}
+
+// Replace the running game with a save. Missing fields fall back to the defaults of a fresh game.
+export function loadState(saved) {
+  state = { ...initialState(), ...migrate(saved), toast: "" };
+  notify();
+}
+
+export function newGame() {
+  state = initialState();
+  notify();
+}
+
+export function armNewGame(armed) {
+  state.newGameArmed = armed;
+  notify();
+}
 export const subscribe = (listener) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -344,6 +383,32 @@ export function autoAssign() {
   notify();
 }
 
+// Recommended squad: the best fighters/scouts who can travel, sized to the destination's danger,
+// always leaving at least one person home. The most capable leader among them leads.
+export function autoSquad() {
+  if (state.expedition || state.expeditionsToday >= 1) return;
+  const destination = DESTINATIONS.find((item) => item.id === state.selectedDestination);
+  const eligible = state.members
+    .filter((member) => member.task !== "원정" && member.hp >= 50 && !expeditionBlockReason(member))
+    .map((member) => ({ member, score: getStat(member, "combat") + getStat(member, "scouting") * .7 - member.fatigue / 20 - (member.injuries?.length ?? 0) * 3 }))
+    .sort((a, b) => b.score - a.score);
+  const wanted = destination.danger >= 5 ? 4 : destination.danger >= 3 ? 3 : 2;
+  const size = Math.min(wanted, eligible.length, state.members.length - 1);
+  if (size < 2) {
+    toast("추천 편성할 수 있는 인원이 부족합니다. 휴식이나 치료가 먼저 필요합니다.");
+    notify();
+    return;
+  }
+  state.squad = eligible.slice(0, size).map(({ member }) => member.id);
+  const leader = eligible.slice(0, size).map(({ member }) => member).sort((a, b) => getStat(b, "leadership") - getStat(a, "leadership"))[0];
+  state.expeditionLeaderId = leader.id;
+  const generous = Math.ceil(state.squad.length * destination.days * 1.5);
+  state.rationPlan = state.resources.food >= generous ? "generous" : "standard";
+  settleLeaderRisk();
+  toast(`${destination.name}에 맞춰 ${size}명을 편성했습니다. 리더 ${leader.name}.`);
+  notify();
+}
+
 export function dismissGuide() {
   state.guideDismissed = true;
   notify();
@@ -391,6 +456,7 @@ export function setExpeditionLeader(memberId) {
 export function toggleSquad(memberId) {
   const id = Number(memberId);
   const index = state.squad.indexOf(id);
+  if (index < 0 && state.members.find((member) => member.id === id)?.task === "원정") return;
   if (index >= 0) {
     state.squad.splice(index, 1);
     if (state.expeditionLeaderId === id) state.expeditionLeaderId = state.squad[0] ?? null;
@@ -412,6 +478,11 @@ export function toggleSquad(memberId) {
 }
 
 export function launchExpedition() {
+  if (state.expedition) {
+    toast("원정대가 아직 돌아오지 않았습니다.");
+    notify();
+    return;
+  }
   if (state.expeditionsToday >= 1) {
     toast("오늘은 이미 원정대를 꾸렸습니다. 다음 날 다시 출발할 수 있습니다.");
     notify();
@@ -440,7 +511,11 @@ export function launchExpedition() {
   state.resources.food -= packedFood;
   state.expeditionsToday += 1;
   state.expedition = {
-    status: "active",
+    status: "away", // away -> (return day) waiting/complete
+    departDay: state.day,
+    returnDay: state.day + destination.days,
+    homeNotes: [],
+    quietNights: 0,
     destination,
     members: [...state.squad],
     leaderId,
@@ -458,9 +533,39 @@ export function launchExpedition() {
     member.task = "원정";
     if (member.trait === "외톨이" && state.squad.length >= 3) applyMood(member, -2, "사람이 많은 원정", state.day);
   });
-  state.logs.unshift({ day: state.day, type: "", text: `${destination.name}(으)로 원정대가 출발했다.` });
+  state.expedition.mark = `${state.day}-${Date.now()}`; // tags the departure log, so the return report starts exactly there
+  state.logs.unshift({ day: state.day, type: "", text: `${destination.name}(으)로 원정대가 출발했다. ${destination.days}일 뒤 돌아온다.`, mark: state.expedition.mark });
+  toast(`${destination.name}(으)로 출발했습니다. ${destination.days}일 뒤 돌아옵니다.`);
+  state.activeTab = "field";
+  notify();
+}
+
+// The squad is back: write up what happened at home while they were gone, then settle the trip itself.
+function returnExpedition() {
+  const expedition = state.expedition;
+  if (expedition?.status !== "away") return;
+  const markIndex = state.logs.findIndex((log) => log.mark === expedition.mark);
+  // Fallback by day if the departure entry was trimmed from an old save.
+  const sinceDeparture = markIndex >= 0 ? state.logs.slice(0, markIndex) : state.logs.filter((log) => log.day > expedition.departDay);
+  expedition.quietNights = sinceDeparture.filter((log) => log.kind === "night" && log.type === "good" && log.text === "조용히 지나갔다.").length;
+  expedition.homeNotes = sinceDeparture
+    .filter((log) => (log.type === "bad" || log.type === "good") && log.text !== "조용히 지나갔다.")
+    .slice(0, 8)
+    .map(({ type, text }) => ({ type, text }));
+  expedition.status = "active";
   resolveExpedition();
-  state.activeTab = "expedition";
+}
+
+const expeditionDue = () => state.expedition?.status === "away" && state.day >= state.expedition.returnDay;
+
+// Nobody left at home: skip straight to the return, day by day (the return report covers these days).
+export function waitForExpedition() {
+  for (let guard = 0; guard < 10; guard += 1) {
+    if (state.expedition?.status !== "away" || state.pendingEvent || state.pendingRecruit) break;
+    if (state.members.some((member) => member.task !== "원정")) break;
+    passDay();
+    state.report = null; // an empty shelter's daily report says nothing; the return report covers these days
+  }
   notify();
 }
 
@@ -537,6 +642,14 @@ function resolveExpedition() {
     title: "자원 확보",
     text: `${lootText} · 적재량 ${loaded}/${expedition.carryCapacity}`,
   });
+  // Great success: now and then the squad finds a hidden food cache. Good scouts and risky routes find more; hunger makes it rarer.
+  const greatChance = Math.min(.35, (.1 + (scouting / teamSize) * .02 + (risky ? .05 : 0)) * (1 - hunger));
+  if (Math.random() < greatChance) {
+    const bonus = random(3, 6) + teamSize * 2 + Math.floor(distance / 2);
+    state.resources.food += bonus;
+    loot.food += bonus;
+    expedition.outcomes.push({ type: "loot", title: "대성공 · 숨겨진 식량 창고", text: `정찰 중 식량 창고를 찾아 식량 ${bonus}을 추가로 챙겼다.` });
+  }
   if (hunger > 0) {
     expedition.outcomes.push({
       type: "hostile",
@@ -701,11 +814,14 @@ export function passDay() {
   const watchers = counts["경계"];
   const watchScore = watchers.reduce((sum, member) => sum + effectiveStat(member, "combat") + effectiveStat(member, "scouting") * .5, 0);
   const contact = rollNightContact(processedDay, state.factions, watchScore);
+  // An empty shelter can't respond: anything that comes in helps itself.
+  const emptyRaid = contact && !homeMembers.length ? raidEmptyBase(contact) : null;
   // Bandits are settled by the watch on the spot (no choice for the player); everything else waits for a decision.
-  const banditResult = contact?.kind === "bandits" ? resolveBanditNight(contact, watchers, watchScore, processedDay) : null;
-  const nightEvent = contact && !banditResult ? createNightEvent(contact, watchers) : null;
-  const nightText = banditResult?.text ?? (contact ? "방벽 밖에서 기척이 있다. 대응을 정해야 한다." : "어젯밤은 조용히 지나갔다.");
-  const nightType = banditResult?.type ?? (contact ? "bad" : "good");
+  const banditResult = !emptyRaid && contact?.kind === "bandits" ? resolveBanditNight(contact, watchers, watchScore, processedDay) : null;
+  const nightEvent = contact && !banditResult && !emptyRaid ? createNightEvent(contact, watchers) : null;
+  const autoNight = emptyRaid ?? banditResult;
+  const nightText = autoNight?.text ?? (contact ? "방벽 밖에서 기척이 있다. 대응을 정해야 한다." : "조용히 지나갔다.");
+  const nightType = autoNight?.type ?? (contact ? "bad" : "good");
   if (!nightEvent) state.lastNight = { type: nightType, text: nightText };
   if (banditResult) state.eventResult = { source: "night", title: "밤의 강도", type: nightType, text: nightText, lines: [] };
 
@@ -781,7 +897,7 @@ export function passDay() {
     const names = [...starving].map((member) => `${member.name}${member.hungerDays > 1 ? `(${member.hungerDays}일째)` : ""}`).join(", ");
     const text = `식량이 모자라 ${starving.size}명이 굶었다: ${names}. 체력과 무드가 떨어졌다.`;
     reportNotes.push(text);
-    state.logs.unshift({ day: processedDay, type: "bad", text });
+    state.logs.unshift({ day: processedDay, type: "bad", text, kind: "hunger" });
   }
   const optimists = homeMembers.filter((member) => member.trait === "낙천");
   const lifted = [];
@@ -817,9 +933,9 @@ export function passDay() {
   state.expeditionsToday = 0;
   tickFactions(state.factions);
   reportNotes.push(...processMercenaryContracts());
-  state.logs.unshift({ day: processedDay, type: nightType, text: nightText });
+  if (!nightEvent) state.logs.unshift({ day: processedDay, type: nightType, text: nightText, kind: "night" });
   conversationNotes.forEach((text) => state.logs.unshift({ day: processedDay, type: "", text }));
-  medicalResult.notes.forEach((text) => state.logs.unshift({ day: processedDay, type: text.includes("사고") ? "bad" : "good", text }));
+  medicalResult.notes.forEach((text) => state.logs.unshift({ day: processedDay, type: text.includes("사고") ? "bad" : text.includes("성공") ? "good" : "", text }));
   state.report = {
     day: processedDay,
     deltas: {
@@ -835,15 +951,16 @@ export function passDay() {
         : `거점 인원 ${homeMembers.length}명이 식량 ${foodUsed}을 소비했다.`,
       foodMade ? `농사 담당자가 식량 ${foodMade}을 생산했다.` : "오늘은 식량을 생산하지 못했다.",
       materialMade ? `작업을 통해 자재 ${materialMade}을 확보했다.` : "자재 생산이 없었다.",
-      nightText,
+      `지난밤 · ${nightText}`,
       ...reportNotes,
     ],
   };
   if (nightEvent) state.pendingEvent = nightEvent;
-  else if (!banditResult) {
+  else if (expeditionDue()) returnExpedition();
+  else if (!banditResult && homeMembers.length) {
     const event = rollBaseEvent({
       day: state.day,
-      members: state.members,
+      members: homeMembers,
       facilities: state.facilities,
       cooldowns: state.eventCooldowns,
     });
@@ -869,9 +986,10 @@ export function resolvePendingEvent(choiceId) {
       return;
     }
     state.lastNight = { type: result.type === "good" ? "good" : "bad", text: result.message };
-    state.logs.unshift({ day: state.day, type: result.type ?? "", text: result.message });
+    state.logs.unshift({ day: state.day, type: result.type ?? "", text: result.message, kind: "night" });
     state.eventResult = { source: event.source, title: event.title, type: result.type, text: result.message };
     state.pendingEvent = null;
+    if (expeditionDue()) returnExpedition();
     notify();
     return;
   }
@@ -891,7 +1009,7 @@ export function resolvePendingEvent(choiceId) {
   state.eventHistory.unshift({ day: state.day, eventId: event.id, choiceId, text: result.message });
   state.eventHistory = state.eventHistory.slice(0, 30);
   setEventCooldown(state.eventCooldowns, event.id, state.day, definition.cooldown ?? 3);
-  state.logs.unshift({ day: state.day, type: result.type ?? "", text: result.message });
+  state.logs.unshift({ day: state.day, type: result.type ?? "", text: `${event.title} · ${result.message}` });
   state.eventResult = {
     source: event.source,
     title: event.title,
@@ -953,7 +1071,7 @@ export function hireMercenary(factionId) {
     return;
   }
   state.resources.silver -= offer.silverCost;
-  const id = Math.max(0, ...state.members.map((member) => member.id)) + 1;
+  const id = takeMemberId();
   const mercenary = createMember(
     id,
     `${offer.name} ${id}`,
@@ -1218,7 +1336,7 @@ function resolveExpeditionEventChoice(event, choiceId) {
       }
       const injury = createInjury(expedition.destination.danger, true);
       addInjury(victim, injury, 10, state.day);
-      expedition.outcomes.push({ type: "injury", title: "현장 치료 실패", text: `${victim.name}: ${injury.name}` });
+      expedition.outcomes.push({ type: "injury", title: "현장 치료 실패", text: `${victim.name}의 ${injury.name}이(가) 악화됐다` });
       return { ok: true, type: "bad", message: "현장 치료가 실패해 부상이 악화됐다." };
     }
     if (choiceId === "return") {
@@ -1230,7 +1348,7 @@ function resolveExpeditionEventChoice(event, choiceId) {
     }
     const injury = { ...createInjury(5, true), severity: "major", daysRemaining: random(5, 8) };
     addInjury(victim, injury, 15, state.day);
-    expedition.outcomes.push({ type: "injury", title: "강행 후 중상", text: `${victim.name}: ${injury.name}, 전투 -1` });
+    expedition.outcomes.push({ type: "injury", title: "강행 후 중상", text: `${victim.name} ${injury.name} · 전투 -1` });
     return { ok: true, type: "bad", message: "원정을 강행했지만 대원이 중상을 입었다." };
   }
 
@@ -1367,6 +1485,37 @@ function nightCasualtyText(notes) {
   if (wounded.length) parts.push(`${wounded.join(", ")} 부상`);
   if (deaths.length) parts.push(`${deaths.join(", ")} 사망`);
   return parts.length ? parts.join(", ") : "부상자는 없었다";
+}
+
+// Night raid on an empty shelter. Zombies wreck stores; people carry off what they can.
+function raidEmptyBase(contact) {
+  if (contact.kind === "zombies") {
+    const food = Math.min(state.resources.food, random(1, 3) + Math.floor(contact.count / 3));
+    const material = Math.min(state.resources.material, random(1, 3));
+    state.resources.food -= food;
+    state.resources.material -= material;
+    return { type: "bad", text: `빈 거점에 좀비 ${contact.count}마리가 들어와 헤집었다. 망가진 물자: 식량 ${food}, 자재 ${material}.` };
+  }
+  const take = (key, low, high) => {
+    const amount = Math.min(state.resources[key], Math.ceil(state.resources[key] * (low + Math.random() * (high - low))));
+    state.resources[key] -= amount;
+    return amount;
+  };
+  const faction = contact.kind === "faction";
+  const taken = [
+    ["식량", take("food", .3, .5)],
+    ["탄약", take("ammo", .3, .5)],
+    ["자재", take("material", .1, .3)],
+    ["은", faction ? take("silver", .2, .4) : 0],
+  ].filter(([, amount]) => amount > 0).map(([name, amount]) => `${name} ${amount}`);
+  const stocked = Object.keys(state.inventory).filter((id) => state.inventory[id] > 0);
+  if (stocked.length) {
+    const itemId = pick(stocked);
+    state.inventory[itemId] -= 1;
+    taken.push(`${ITEMS[itemId]?.name ?? itemId} 1`);
+  }
+  const who = faction ? contact.label : `강도 ${contact.count}명`;
+  return { type: "bad", text: `아무도 없는 거점을 ${who}이(가) 털어 갔다.${taken.length ? ` 잃은 것: ${taken.join(", ")}.` : ""}` };
 }
 
 // Watch score + 2d6 against the bandits' strength + 4.
@@ -2024,8 +2173,14 @@ function weightedPick(list, weight) {
   return list[list.length - 1];
 }
 
+function takeMemberId() {
+  const id = Math.max(state.nextMemberId ?? 0, Math.max(0, ...state.members.map((member) => member.id)) + 1);
+  state.nextMemberId = id + 1;
+  return id;
+}
+
 function createRandomRecruit() {
-  const id = Math.max(0, ...state.members.map((member) => member.id)) + 1;
+  const id = takeMemberId();
   const gender = rollGender();
   const name = createName(gender, state.members.map((member) => member.name));
   const age = random(16, 68);

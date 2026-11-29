@@ -90,7 +90,7 @@ function makeLabels(state, layer) {
     element.className = className;
     element.textContent = text;
     layer.append(element);
-    return { element, target };
+    return { element, target, worker: className.includes("worker-label") };
   };
   const visible = state.members.filter((member) => member.task !== "원정");
   labels = [
@@ -128,9 +128,19 @@ function frame() {
 
   updateInjuryMarkers(world, time);
   renderer.render(scene, camera);
-  labels.forEach(({ element, target }) => {
-    target().project(camera);
-    element.style.transform = `translate(-50%, -50%) translate(${(projected.x + 1) * width / 2}px, ${(1 - projected.y) * height / 2}px)`;
+  const placed = [];
+  labels.forEach((label) => {
+    label.target().project(camera);
+    const w = label.width ||= label.element.offsetWidth; // cached once laid out
+    const h = label.element.offsetHeight || 16;
+    let x = Math.min(width - w / 2 - 4, Math.max(w / 2 + 4, (projected.x + 1) * width / 2));
+    let y = (1 - projected.y) * height / 2;
+    // Worker tags move every frame; push one down until it clears the tags already placed.
+    if (label.worker) {
+      for (let tries = 0; tries < 4 && placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 + 2 && Math.abs(p.y - y) < h); tries += 1) y += h;
+      placed.push({ x, y, w });
+    }
+    label.element.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px)`;
   });
 }
 

@@ -364,32 +364,38 @@ export function assignTask(memberId, task) {
 
 const needsRest = (member) => member.hp < 30 || member.fatigue >= 75;
 
+// Recommended assignment: a guard, enough farmers to feed everyone (more when stocks run low),
+// a medic only if there is a clinic and someone hurt, a cook, then building/crafting.
 export function autoAssign() {
-  const preferredTasks = ["경계", "의학", "농사", "요리", "건축", "제작"];
-  const used = new Set();
-  preferredTasks.forEach((task) => {
-    let best = null;
-    let bestScore = -1;
-    state.members.forEach((member) => {
-      if (used.has(member.id) || member.task === "원정" || needsRest(member) || expeditionBlockReason(member)) return;
-      const statKey = TASK_STAT[task];
-      let score = getStat(member, statKey);
-      if (member.trait === "겁쟁이") {
-        if (task === "경계") score -= 10;
-        if (["농사", "요리", "제작"].includes(task)) score += 2;
-      }
-      if (score > bestScore) {
-        best = member;
-        bestScore = score;
-      }
-    });
-    if (best && used.size < state.members.length) {
-      best.task = task;
-      used.add(best.id);
-    }
+  const home = state.members.filter((member) => member.task !== "원정");
+  const free = [];
+  home.forEach((member) => {
+    if (needsRest(member) || member.burnoutDays > 0 || expeditionBlockReason(member)) member.task = "휴식";
+    else free.push(member);
   });
-  state.members.filter((member) => member.task !== "원정" && (needsRest(member) || member.burnoutDays > 0)).forEach((member) => { member.task = "휴식"; });
-  toast("현재 능력과 거점 상황에 맞춰 배치했습니다.");
+  const coward = (member, task) => (member.trait !== "겁쟁이" ? 0 : task === "경계" ? -10 : ["농사", "요리", "제작"].includes(task) ? 2 : 0);
+  const take = (task, score = (member) => getStat(member, TASK_STAT[task]) + coward(member, task)) => {
+    if (!free.length) return null;
+    free.sort((a, b) => score(b) - score(a));
+    const member = free.shift();
+    member.task = task;
+    return member;
+  };
+  if (free.length >= 2) take("경계", (member) => getStat(member, "combat") + getStat(member, "scouting") * .5 + coward(member, "경계"));
+  const clinic = state.facilities.find((item) => item.id === "clinic")?.level ?? 0;
+  if (clinic >= 1 && home.some((member) => member.injuries?.length)) take("의학");
+
+  const farmers = [];
+  const harvest = () => Math.floor(farmers.reduce((sum, member) => sum + effectiveStat(member, "farming") * taskGroupFactor(member, farmers.length), 0) * .7);
+  const lowFood = state.resources.food < home.length * 3;
+  const goal = home.length + (lowFood ? 1 : 0); // cover today's meals; with thin stocks, a little extra
+  do { const farmer = take("농사"); if (farmer) farmers.push(farmer); }
+  while (free.length > (lowFood ? 0 : 1) && harvest() < goal && (lowFood || farmers.length < 2));
+
+  if (free.length) take("요리");
+  // Whoever is left: more food while stocks are thin, otherwise build up the shelter.
+  while (free.length) take(lowFood ? "농사" : (free.length % 2 ? "건축" : "제작"));
+  toast(lowFood ? "식량이 부족해 농사 위주로 배치했습니다." : "현재 능력과 거점 상황에 맞춰 배치했습니다.");
   notify();
 }
 
@@ -667,6 +673,14 @@ function resolveExpedition() {
     loot.food += bonus;
     expedition.outcomes.push({ type: "loot", title: "대성공 · 숨겨진 식량 창고", text: `정찰 중 식량 창고를 찾아 식량 ${bonus}을 추가로 챙겼다.` });
   }
+  // Foraging on the road: the squad scrounges food wherever it goes, so long trips don't just burn rations.
+  // Taking risks means searching places others avoid, so it pays more.
+  const forage = Math.round(teamSize * distance * 1.2 * (risky ? 1.3 : 1) * (1 - hunger * .5));
+  if (forage > 0) {
+    state.resources.food += forage;
+    loot.food += forage;
+    expedition.outcomes.push({ type: "loot", title: "현지 조달", text: `오가는 길에 식량 ${forage}을 구했다.` });
+  }
   const site = DESTINATION_GEAR[expedition.destination.id];
   const found = site && Math.random() < site.chance * (1 - hunger * .5) ? grantGear(site.items) : null;
   if (found) expedition.outcomes.push({ type: "loot", title: "장비 발견", text: `${expedition.destination.name}에서 ${found}을(를) 찾았다.` });
@@ -823,11 +837,18 @@ export function passDay() {
 
   const foodMade = Math.floor(sumEffective(counts["농사"], "farming") * .7);
   const materialMade = Math.floor((sumEffective(counts["건축"], "building") + sumEffective(counts["제작"], "crafting")) * .35);
-  // Everyone at home needs 1 food. Eat what there is (today's harvest included); whoever is left goes hungry.
+  // Everyone at home needs 1 food; a cook stretches it (3% per cooking point, up to 30%).
+  // Eat what there is (today's harvest included); whoever is left goes hungry.
+  const mealSaving = Math.min(.3, sumEffective(counts["요리"], "cooking") * .03);
+  const portion = 1 - mealSaving;
   const availableFood = state.resources.food + foodMade;
-  const foodUsed = Math.min(availableFood, homeMembers.length);
+  const fedCount = Math.min(homeMembers.length, Math.floor(availableFood / portion + 1e-9));
+  // Fractions are rounded by chance so small groups still save the right amount on average.
+  const exact = fedCount * portion;
+  const foodUsed = Math.min(availableFood, Math.floor(exact) + (Math.random() < exact % 1 ? 1 : 0));
+  const foodSaved = fedCount - foodUsed;
   state.resources.food = availableFood - foodUsed;
-  const starving = new Set([...homeMembers].sort(() => Math.random() - .5).slice(0, homeMembers.length - foodUsed));
+  const starving = new Set([...homeMembers].sort(() => Math.random() - .5).slice(0, homeMembers.length - fedCount));
   const fed = homeMembers.filter((member) => !starving.has(member));
   state.resources.material += materialMade;
 
@@ -986,6 +1007,7 @@ export function passDay() {
           : !fed.length ? `식량이 없어 아무도 먹지 못했다.`
           : starving.size ? `${homeMembers.length}명 중 ${fed.length}명만 먹었다.`
           : `${homeMembers.length}명 모두 식사했다.`,
+        foodSaved > 0 ? `요리 담당 덕분에 식량 ${foodSaved}을 아꼈다.` : "",
         foodMade || materialMade ? `생산: ${[foodMade && `식량 +${foodMade}`, materialMade && `자재 +${materialMade}`].filter(Boolean).join(", ")}` : "",
         ...sections.food,
       ].filter(Boolean) },
@@ -2424,8 +2446,10 @@ function distributeLoot(destinationId, amount) {
   } else if (["site", "factory", "school"].includes(destinationId)) {
     loot.material = Math.ceil(amount * .7);
     loot.food = amount - loot.material;
+  } else if (destinationId === "farm") {
+    loot.food = Math.ceil(amount * 1.5); // the farm is where the food is
   } else {
-    loot.food = Math.ceil(amount * .7);
+    loot.food = Math.ceil(amount * .8);
     loot.material = amount - loot.food;
   }
   return loot;

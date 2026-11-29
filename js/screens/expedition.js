@@ -18,11 +18,12 @@ export function renderExpedition() {
   const routeLeader = squadLeader ?? state.members.find((member) => member.leader);
   const riskyBlocked = routeLeader?.trait === "겁쟁이";
   const safeBlocked = routeLeader?.trait === "낙천";
+  const shortFood = Math.max(0, packedFood - state.resources.food);
+  const hungry = state.resources.food < standardFood;
   const canLaunch = partyReady
     && state.expeditionLeaderId
     && !alreadyDeparted
-    && safeReady
-    && state.resources.food >= packedFood;
+    && safeReady;
   return `
     <main class="screen">
       <div class="screen-title">
@@ -100,17 +101,19 @@ export function renderExpedition() {
         </div>
       </section>
 
-      <div class="alert ${state.resources.food >= packedFood && !alreadyDeparted ? "good" : ""}">
+      <div class="alert ${!shortFood && !alreadyDeparted ? "good" : ""}">
         <span>◆</span><div><strong>${destination.name} · 왕복 ${destination.days}일</strong><br>
         ${alreadyDeparted
           ? "오늘은 이미 원정대를 꾸렸습니다. 하루를 보내야 다시 출발할 수 있습니다."
           : !safeReady
             ? "안전 우선 규율은 넉넉한 배급을 선택해야 합니다."
-          : state.resources.food >= packedFood
+          : !shortFood
             ? `식량 ${packedFood} · 최대 적재량 ${carryCapacity}. 멀고 인원이 많을수록 더 많이 운반합니다.`
-            : `식량이 ${packedFood - state.resources.food} 부족합니다.`}</div>
+            : hungry
+              ? `식량이 ${shortFood} 부족합니다. 남은 식량 ${state.resources.food}만 들고 굶주린 채 출발합니다. 전투력과 운반량이 떨어지고 부상·사망 위험이 커지며, 돌아오면 체력과 무드가 떨어집니다.`
+              : `넉넉한 배급에 식량이 ${shortFood} 모자라 기본 배급 수준인 ${state.resources.food}만 챙깁니다. 안전 경로는 탈 수 없습니다.`}</div>
       </div>
-      <button class="primary" style="margin-top:10px" data-action="launch" ${canLaunch ? "" : "disabled"}>${alreadyDeparted ? "오늘 원정 완료" : "원정 출발"}</button>
+      <button class="primary ${hungry && !alreadyDeparted ? "danger" : ""}" style="margin-top:10px" data-action="launch" ${canLaunch ? "" : "disabled"}>${alreadyDeparted ? "오늘 원정 완료" : hungry ? "굶주린 채 출발 (위험)" : "원정 출발"}</button>
     </main>
   `;
 }

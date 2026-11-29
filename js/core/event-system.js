@@ -3,7 +3,7 @@ import { getStat } from "./member-system.js";
 import { contactLine, planAmmo, rollContact, stockpileAmmo } from "./combat-system.js";
 
 export function rollBaseEvent({ day, members, facilities, cooldowns }) {
-  if (Math.random() > Math.min(.55, .25 + day * .01)) return null;
+  if (Math.random() > Math.min(.3, .12 + day * .005)) return null;
   const capacity = 2 + facilities.find((facility) => facility.id === "barracks").level * 2;
   const candidates = BASE_EVENTS.filter((event) => {
     if ((cooldowns[event.id] ?? 0) > day) return false;

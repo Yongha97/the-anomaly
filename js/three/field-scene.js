@@ -54,7 +54,7 @@ function setup() {
 
 const sceneKey = (state) => JSON.stringify([
   state.facilities.map((item) => [item.id, item.level]),
-  state.members.filter((member) => member.task !== "원정").map((member) => [member.id, member.appearance, member.task, member.injuries?.length > 0]),
+  state.members.filter((member) => member.task !== "원정").map((member) => [member.id, member.appearance, member.task, member.equipment, member.injuries?.length > 0]),
 ]);
 
 function rebuildWorld(state) {

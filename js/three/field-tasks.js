@@ -1,5 +1,6 @@
 import * as THREE from "../vendor/three.module.min.js";
 import { addInjuryMarks, buildCharacter, mesh, poseWalk } from "./models.js";
+import { equip } from "./items.js";
 
 // What each assigned task looks like in the shelter yard. Positions match FACILITY_SPOTS in field-scene.js:
 // farm (-4.5,-1.2), barracks (-2.6,-1.4), kitchen (-0.6,-1.4), clinic (1.5,-1.4), workshop (3.5,-1.4), fire (-0.3,1.25).
@@ -138,8 +139,8 @@ const behaviors = {
     };
   },
 
-  경계(body, index) {
-    tool(body, [0.06, 0.55, 0.06], [0, -0.5, 0.05], "#5b4632");
+  경계(body, index, ctx) {
+    if (!ctx.armed) tool(body, [0.06, 0.55, 0.06], [0, -0.5, 0.05], "#5b4632"); // no weapon issued: a club
     const z = 2.0 + (index % 2) * 0.35;
     return (time) => {
       const t = ((time / 11 + index * 0.43) % 1 + 1) % 1;
@@ -183,10 +184,11 @@ export function placeWorkers(world, members) {
     const body = buildCharacter(member.appearance);
     const injured = member.injuries?.length > 0;
     if (injured) addInjuryMarks(body);
+    const armed = equip(body, member.equipment, member.task === "경계" ? "hand" : "stowed");
     world.add(body);
     const behave = behaviors[member.task] ?? behaviors.경계;
     const index = perTask[member.task] = (perTask[member.task] ?? -1) + 1;
-    return [member, { body, update: behave(body, index, { ...ctx, injured }) }];
+    return [member, { body, update: behave(body, index, { ...ctx, injured, armed }) }];
   }));
   return members.map((member) => built.get(member));
 }

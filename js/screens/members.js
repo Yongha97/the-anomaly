@@ -1,5 +1,5 @@
 import { getState } from "../core/state.js";
-import { escapeHtml, faceHtml, memberCard } from "../components/common.js";
+import { escapeHtml, faceHtml, itemIcon, memberCard } from "../components/common.js";
 import { relationshipLabel } from "../core/relationship-system.js";
 import { itemName } from "../core/equipment-system.js";
 import { ITEMS } from "../data/items.js";
@@ -76,7 +76,7 @@ function renderEquipment(state) {
       <div class="panel-head"><div><span class="eyebrow">INVENTORY</span><h2>보유 장비</h2></div></div>
       <div class="panel-body inventory-list">
         ${Object.values(ITEMS).map((item) => `
-          <span class="inventory-chip">${escapeHtml(item.name)} <b>${state.inventory[item.id] ?? 0}</b></span>
+          <span class="inventory-chip">${itemIcon(item.id)}${escapeHtml(item.name)} <b>${state.inventory[item.id] ?? 0}</b></span>
         `).join("")}
       </div>
     </section>
@@ -93,11 +93,11 @@ function renderEquipment(state) {
               </div>
             </div>
             <label>
-              <span>무기</span>
+              <span>${member.equipment?.weapon ? itemIcon(member.equipment.weapon, "slot-icon") : ""}무기</span>
               ${equipmentSelect(state, member, "weapon", "무기 없음")}
             </label>
             <label>
-              <span>방어구</span>
+              <span>${member.equipment?.armor ? itemIcon(member.equipment.armor, "slot-icon") : ""}방어구</span>
               ${equipmentSelect(state, member, "armor", "방어구 없음")}
             </label>
           </article>
@@ -125,67 +125,53 @@ function renderManage(state) {
       </section>
     ` : ""}
     <section class="panel" style="margin-top:10px">
-      <div class="panel-head"><div><span class="eyebrow">LEADER</span><h2>리더 임명</h2></div></div>
+      <div class="panel-head"><div><span class="eyebrow">MEMBERS</span><h2>구성원 관리</h2></div></div>
       <div class="panel-body equipment-list manage-list">
-        ${state.members.map((member) => renderAppointCard(state, member)).join("")}
-      </div>
-    </section>
-    <section class="panel">
-      <div class="panel-head"><div><span class="eyebrow">DISMISS</span><h2>방출</h2></div></div>
-      <div class="panel-body equipment-list manage-list">
-        ${state.members.map((member) => {
-          const pending = state.expelTargetId === member.id;
-          const away = member.task === "원정";
-          return `
-            <article class="equipment-member">
-              <div class="equipment-member-head">
-                <div class="portrait">${faceHtml(member)}</div>
-                <div>
-                  <b>${escapeHtml(member.name)}${member.leader ? " · 리더" : ""}</b>
-                  <small>${member.gender === "female" ? "여" : "남"} · ${member.age}세 · ${escapeHtml(member.trait)} · ${itemName(member.equipment?.weapon)} · ${itemName(member.equipment?.armor)}</small>
-                </div>
-              </div>
-              ${member.leader ? `<small class="expel-note">리더는 방출할 수 없습니다.</small>` : away ? `<small class="expel-note">원정에서 돌아오면 방출할 수 있습니다.</small>` : pending ? `
-                <p class="expel-note">${escapeHtml(member.name)}${josa(member.name, "을", "를")} 거점에서 내보냅니다.</p>
-                <div class="expel-actions">
-                  <button class="secondary" data-action="cancel-expel">취소</button>
-                  <button class="expel-confirm" data-action="confirm-expel">방출 확정</button>
-                </div>
-              ` : `<div class="expel-actions"><button class="secondary" data-action="ask-expel" data-id="${member.id}">방출</button></div>`}
-            </article>
-          `;
-        }).join("")}
+        ${state.members.map((member) => renderManageCard(state, member)).join("")}
       </div>
     </section>
   `;
 }
 
-function renderAppointCard(state, member) {
-  const pending = state.leaderTargetId === member.id;
+// One box per member: who they are, then [리더 임명 | 방출] side by side, with confirmation inline.
+function renderManageCard(state, member) {
+  const away = member.task === "원정";
   const mercenary = member.membership === "mercenary";
-  const action = member.leader
-    ? `<small class="manage-note">현재 리더입니다.</small>`
-    : mercenary
-      ? `<small class="expel-note">용병은 리더가 될 수 없습니다.</small>`
-      : pending
-        ? `
-          <p class="manage-note">${escapeHtml(member.name)}${josa(member.name, "을", "를")} 리더로 임명합니다.</p>
-          <div class="expel-actions">
-            <button class="secondary" data-action="cancel-appoint">취소</button>
-            <button class="primary" data-action="confirm-appoint">임명 확정</button>
-          </div>
-        `
-        : `<div class="expel-actions"><button class="secondary" data-action="ask-appoint" data-id="${member.id}">리더 임명</button></div>`;
+  const appointBlock = member.leader ? "현재 리더입니다." : mercenary ? "용병은 리더가 될 수 없습니다." : "";
+  const expelBlock = member.leader ? "리더는 방출할 수 없습니다." : away ? "원정에서 돌아오면 방출할 수 있습니다." : "";
+  const confirm = state.leaderTargetId === member.id
+    ? `
+      <p class="manage-note">${escapeHtml(member.name)}${josa(member.name, "을", "를")} 리더로 임명합니다.</p>
+      <div class="expel-actions">
+        <button class="secondary" data-action="cancel-appoint">취소</button>
+        <button class="primary" data-action="confirm-appoint">임명 확정</button>
+      </div>
+    `
+    : state.expelTargetId === member.id
+      ? `
+        <p class="expel-note">${escapeHtml(member.name)}${josa(member.name, "을", "를")} 거점에서 내보냅니다. 방출한 사람은 돌아오지 않습니다.</p>
+        <div class="expel-actions">
+          <button class="secondary" data-action="cancel-expel">취소</button>
+          <button class="expel-confirm" data-action="confirm-expel">방출 확정</button>
+        </div>
+      `
+      : `
+        <div class="expel-actions">
+          <button class="secondary" data-action="ask-appoint" data-id="${member.id}" ${appointBlock ? "disabled" : ""}>${member.leader ? "현재 리더" : "리더 임명"}</button>
+          <button class="secondary" data-action="ask-expel" data-id="${member.id}" ${expelBlock ? "disabled" : ""}>방출</button>
+        </div>
+        ${[appointBlock && !member.leader ? appointBlock : "", expelBlock].filter(Boolean).map((note) => `<small class="expel-note">${note}</small>`).join("")}
+      `;
   return `
-    <article class="equipment-member">
+    <article class="equipment-member ${member.leader ? "is-leader" : ""}">
       <div class="equipment-member-head">
         <div class="portrait">${faceHtml(member)}</div>
         <div>
-          <b>${escapeHtml(member.name)}${member.leader ? " · 리더" : ""}</b>
-          <small>${member.gender === "female" ? "여" : "남"} · ${member.age}세 · ${escapeHtml(member.trait)}</small>
+          <b>${escapeHtml(member.name)}${member.leader ? " · 리더" : ""}${away ? " · 원정 중" : ""}</b>
+          <small>${member.gender === "female" ? "여" : "남"} · ${member.age}세 · ${escapeHtml(member.trait)} · ${itemName(member.equipment?.weapon)} · ${itemName(member.equipment?.armor)}</small>
         </div>
       </div>
-      ${action}
+      ${confirm}
     </article>
   `;
 }

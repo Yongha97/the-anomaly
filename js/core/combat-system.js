@@ -48,7 +48,7 @@ export function raidOutlook(faction) {
 
 export function rollNightContact(day, factions = {}, watchScore = 0) {
   const danger = 1 + Math.floor(day / 6);
-  const quietBonus = Math.min(.48, Math.max(0, watchScore) * .03);
+  const quietBonus = Math.min(.35, Math.max(0, watchScore) * .03);
   const weighted = hostileWeights(factions);
   const pressure = weighted.reduce((sum, item) => sum + item.weight, 0);
   const revenge = weighted.some((item) => item.faction.retaliationDays > 0);
@@ -65,7 +65,8 @@ export function rollNightContact(day, factions = {}, watchScore = 0) {
     });
   }
   const roll = Math.random();
-  const quietLine = Math.min(.82, .22 + quietBonus);
+  // Quiet night: 55% with no watch, up to 90% with a strong watch.
+  const quietLine = Math.min(.9, .55 + quietBonus);
   if (roll < quietLine) return null;
   if (roll < quietLine + .16) return rollContact({ situation: "bandits", day, danger: Math.max(2, danger) });
   return rollContact({ situation: "zombies", day, danger });

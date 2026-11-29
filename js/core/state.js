@@ -429,12 +429,10 @@ export function launchExpedition() {
     return;
   }
   const baseFood = state.squad.length * destination.days;
-  const packedFood = state.rationPlan === "generous" ? Math.ceil(baseFood * 1.5) : baseFood;
-  if (state.resources.food < packedFood) {
-    toast(`원정 식량이 ${packedFood - state.resources.food} 부족합니다.`);
-    notify();
-    return;
-  }
+  const plannedFood = state.rationPlan === "generous" ? Math.ceil(baseFood * 1.5) : baseFood;
+  // Short on food: the squad takes whatever is left and goes hungry (see `hunger` in resolveExpedition).
+  const packedFood = Math.min(plannedFood, state.resources.food);
+  const hunger = baseFood > 0 ? Math.max(0, 1 - packedFood / baseFood) : 0;
   const leaderId = state.squad.includes(state.expeditionLeaderId)
     ? state.expeditionLeaderId
     : state.squad[0];
@@ -446,7 +444,8 @@ export function launchExpedition() {
     members: [...state.squad],
     leaderId,
     supplies: packedFood,
-    safeRoute: state.rationPlan === "generous",
+    hunger,
+    safeRoute: state.rationPlan === "generous" && packedFood >= plannedFood,
     carryCapacity: state.squad.length * (2 + destination.days),
     outcomes: [],
     deadIds: [],
@@ -511,14 +510,15 @@ function resolveExpedition() {
   const shortfall = ammoNeed > 0 ? 1 - expeditionAmmoUsed / ammoNeed : 0;
   state.resources.ammo -= expeditionAmmoUsed;
   const traitCombat = members.reduce((sum, member) => sum + combatBonus(member, { teamSize: members.length, risky, expedition: true }), 0);
-  const fought = Math.max(1, combat + traitCombat) * (shortfall > 0 ? .7 + .3 * (1 - shortfall) : (!ammoPlan.guns && contact && contact.kind !== "zombies" ? .85 : 1));
+  const hunger = expedition.hunger ?? 0;
+  const fought = (1 - hunger * .3) * Math.max(1, combat + traitCombat) * (shortfall > 0 ? .7 + .3 * (1 - shortfall) : (!ammoPlan.guns && contact && contact.kind !== "zombies" ? .85 : 1));
   const distance = expedition.destination.days;
   const teamSize = expedition.members.length;
   const abilityBonus = Math.floor(logistics / Math.max(4, teamSize * 3)) + Math.min(3, Math.floor(scouting / 8));
   const expectedLoot = risky
     ? random(distance + danger, (distance + danger) * 2) + teamSize * 2 + abilityBonus
     : random(Math.max(1, distance), distance + danger) + teamSize + abilityBonus;
-  const loaded = Math.min(expedition.carryCapacity, expectedLoot);
+  const loaded = Math.min(expedition.carryCapacity, Math.round(expectedLoot * (1 - hunger * .3)));
   const loot = distributeLoot(expedition.destination.id, loaded);
   expedition.loot = loot;
   state.resources.food += loot.food;
@@ -536,6 +536,13 @@ function resolveExpedition() {
     title: "자원 확보",
     text: `${lootText} · 적재량 ${loaded}/${expedition.carryCapacity}`,
   });
+  if (hunger > 0) {
+    expedition.outcomes.push({
+      type: "hostile",
+      title: "식량 부족",
+      text: `휴대 식량 ${expedition.supplies}/${expedition.members.length * distance}. 굶주려 전투력과 운반량이 떨어지고 부상 위험이 커졌다.`,
+    });
+  }
   if (contact) {
     const [damageMin, damageMax] = damageRange(contact, { shortfall, guns: ammoPlan.guns });
     expedition.outcomes.push({
@@ -551,7 +558,7 @@ function resolveExpedition() {
   const [damageMin, damageMax] = contact ? expedition.contactDamage : [8, 16];
   const pressure = contact ? contact.power / Math.max(8, fought) : 0;
   const injuryChance = contact
-    ? Math.min(.62, Math.max(.06, .1 + pressure * .28 - medical * .004 - gearTotals.defense * .008))
+    ? Math.min(.75, Math.max(.06, .1 + pressure * .28 - medical * .004 - gearTotals.defense * .008) + hunger * .15)
     : 0;
   const injuryRoll = injuryChance * members.reduce((sum, member) => sum + injuryChanceFactor(member), 0) / members.length;
   if (Math.random() < injuryRoll) {
@@ -567,7 +574,7 @@ function resolveExpedition() {
   }
 
   const deathChance = contact
-    ? Math.max(0, (risky ? .04 : .01) + contact.death * .015 + contact.power / 90 - fought * .002 - medical * .002)
+    ? Math.max(0, (risky ? .04 : .01) + contact.death * .015 + contact.power / 90 - fought * .002 - medical * .002) + hunger * .04
     : 0;
   if (state.members.length > 2 && Math.random() < deathChance) {
     const candidates = members.filter((member) => member.hp > 1);
@@ -620,7 +627,12 @@ export function finishExpedition() {
   state.expedition.members.filter((id) => !state.expedition.deadIds.includes(id)).forEach((id) => {
     const member = state.members.find((item) => item.id === id);
     member.task = "휴식";
-    member.fatigue = Math.min(100, member.fatigue + state.expedition.destination.days * 5);
+    const hunger = state.expedition.hunger ?? 0;
+    member.fatigue = Math.min(100, member.fatigue + state.expedition.destination.days * 5 + Math.round(hunger * 20));
+    if (hunger > 0) {
+      member.hp = Math.max(1, member.hp - Math.ceil(hunger * 10));
+      applyMood(member, -Math.ceil(hunger * 8), "굶주린 원정", state.day);
+    }
     member.xp.mental = (member.xp.mental ?? 0) + traitXp(member, 4);
     if (member.id === state.expedition.leaderId) member.xp.leadership = (member.xp.leadership ?? 0) + traitXp(member, 4);
   });
@@ -677,8 +689,12 @@ export function passDay() {
 
   const foodMade = Math.floor(sumEffective(counts["농사"], "farming") * .7);
   const materialMade = Math.floor((sumEffective(counts["건축"], "building") + sumEffective(counts["제작"], "crafting")) * .35);
-  const foodUsed = homeMembers.length;
-  state.resources.food = Math.max(0, state.resources.food + foodMade - foodUsed);
+  // Everyone at home needs 1 food. Eat what there is (today's harvest included); whoever is left goes hungry.
+  const availableFood = state.resources.food + foodMade;
+  const foodUsed = Math.min(availableFood, homeMembers.length);
+  state.resources.food = availableFood - foodUsed;
+  const starving = new Set([...homeMembers].sort(() => Math.random() - .5).slice(0, homeMembers.length - foodUsed));
+  const fed = homeMembers.filter((member) => !starving.has(member));
   state.resources.material += materialMade;
 
   const watchers = counts["경계"];
@@ -711,9 +727,57 @@ export function passDay() {
     }
   });
 
-  if (state.resources.food === 0) {
-    homeMembers.forEach((member) => applyMood(member, foodShortageMood(member), "식량 고갈", processedDay));
-    reportNotes.push("식량이 바닥나 모든 구성원의 무드가 감소했다.");
+  // Cooking: a good meal lifts everyone's mood, and a nourishing one speeds up the injured's recovery.
+  // The best cook's skill sets the odds of a ruined meal (wasted food, mood down) or a feast (extra mood and healing).
+  // Nutrition never finishes an injury on its own (min 1 day left); the clinic still does the final treatment.
+  const cooks = counts["요리"].filter((member) => !starving.has(member));
+  const cookScore = sumEffective(cooks, "cooking");
+  if (cookScore > 0 && fed.length) {
+    const bestCook = Math.max(...cooks.map((member) => effectiveStat(member, "cooking")));
+    // Fail: 27% at skill 1, -4% per level to 3% at 7, 1.5% at 8, never from 9. Feast: 4% per level, 40% at 10.
+    const failChance = bestCook >= 9 ? 0 : bestCook >= 7 ? .03 * (9 - bestCook) / 2 : .31 - bestCook * .04;
+    const feastChance = Math.min(.4, bestCook * .04);
+    const roll = Math.random();
+    if (roll < failChance) {
+      const wasted = Math.min(state.resources.food, random(1, 2));
+      state.resources.food -= wasted;
+      fed.forEach((member) => applyMood(member, -2, "형편없는 식사", processedDay)); // mental softening rounds this to -1
+      reportNotes.push(`요리를 망쳐 식량 ${wasted}을 버렸고 모두의 무드가 떨어졌다.`);
+    } else {
+      const feast = roll >= 1 - feastChance;
+      const lift = (cookScore >= 8 ? 2 : 1) + (feast ? 1 : 0);
+      fed.forEach((member) => applyMood(member, lift, feast ? "특별한 식사" : "맛있는 식사", processedDay));
+      reportNotes.push(feast ? `요리 담당자가 특식을 차려 모두의 무드가 ${lift} 올랐다.` : `요리 담당자가 식사를 차려 모두의 무드가 ${lift} 올랐다.`);
+      if (cookScore >= 4 || feast) {
+        const speedup = feast ? 2 : 1;
+        const nourished = fed.filter((member) => member.injuries?.length);
+        nourished.forEach((member) => {
+          const injury = member.injuries.reduce((longest, item) => (item.daysRemaining > longest.daysRemaining ? item : longest));
+          injury.daysRemaining = Math.max(1, injury.daysRemaining - speedup);
+          member.hp = Math.min(100, member.hp + 2);
+        });
+        if (nourished.length) reportNotes.push(`영양가 있는 식사로 부상자 ${nourished.length}명의 체력이 오르고 회복이 ${speedup}일 빨라졌다.`);
+      }
+    }
+  }
+
+  // Hunger: the longer someone goes without food, the harder it hits (hp never drops below 1 from hunger alone).
+  homeMembers.forEach((member) => {
+    if (!starving.has(member)) {
+      member.hungerDays = 0;
+      return;
+    }
+    member.hungerDays = (member.hungerDays ?? 0) + 1;
+    const damage = Math.min(15, 3 + member.hungerDays * 3);
+    member.hp = Math.max(1, member.hp - damage);
+    member.fatigue = Math.min(100, member.fatigue + 8);
+    applyMood(member, foodShortageMood(member), "굶주림", processedDay);
+  });
+  if (starving.size) {
+    const names = [...starving].map((member) => `${member.name}${member.hungerDays > 1 ? `(${member.hungerDays}일째)` : ""}`).join(", ");
+    const text = `식량이 모자라 ${starving.size}명이 굶었다: ${names}. 체력과 무드가 떨어졌다.`;
+    reportNotes.push(text);
+    state.logs.unshift({ day: processedDay, type: "bad", text });
   }
   const optimists = homeMembers.filter((member) => member.trait === "낙천");
   const lifted = [];
@@ -762,7 +826,9 @@ export function passDay() {
       morale: state.morale - before.morale,
     },
     notes: [
-      `거점 인원 ${homeMembers.length}명이 식량 ${foodUsed}을 소비했다.`,
+      starving.size
+        ? `거점 인원 ${homeMembers.length}명 중 ${fed.length}명만 먹었다. 식량 ${foodUsed} 소비.`
+        : `거점 인원 ${homeMembers.length}명이 식량 ${foodUsed}을 소비했다.`,
       foodMade ? `농사 담당자가 식량 ${foodMade}을 생산했다.` : "오늘은 식량을 생산하지 못했다.",
       materialMade ? `작업을 통해 자재 ${materialMade}을 확보했다.` : "자재 생산이 없었다.",
       nightText,
@@ -1215,7 +1281,7 @@ function createNightEvent(contact, watchers) {
     { id: "guns", label: "총기 허용 전투", hint: gunsHint, blocked: gunsBlocked },
   ];
   if (people) choices.push({ id: "persuade", label: "최대한 설득한다", hint: "리더십 판정. 실패하면 물자를 빼앗긴다" });
-  else choices.push({ id: "push", label: "좀비를 밖으로 밀어낸다", hint: "경계의 전투·정찰 판정. 성공하면 들이지 않는다" });
+  else choices.push({ id: "push", label: "좀비를 밖으로 밀어낸다", hint: "경계의 전투·정찰 판정. 피로 +10, 성공해도 긁힐 수 있고 무리가 크면 실패해 부상·물자 손실" });
   return {
     id: "night_raid",
     source: "night",
@@ -1305,20 +1371,29 @@ function resolveNightPush(event) {
   const watchers = event.watcherIds.map((id) => state.members.find((member) => member.id === id)).filter(Boolean);
   const crew = watchers.length ? watchers : nightFighters();
   const score = crew.reduce((sum, member) => sum + effectiveStat(member, "combat") + effectiveStat(member, "scouting") * .5, 0);
-  const success = score + random(1, 6) >= Math.max(6, contact.power * .55);
+  // A big horde can't simply be shoved back, and even a clean push costs sweat and the odd scratch.
+  const success = score + random(1, 6) >= contact.power * .9 + 2;
+  crew.forEach((member) => { member.fatigue = Math.min(100, member.fatigue + 10); });
   if (success) {
-    crew.forEach((member) => { member.fatigue = Math.min(100, member.fatigue + 6); });
-    return { ok: true, type: "good", message: "좀비를 밀쳐내 부상자 없이 밤을 넘겼다." };
+    const scratchChance = Math.min(.4, .2 + contact.count * .02);
+    const scratched = crew.length && Math.random() < scratchChance ? weightedPick(crew, injuryChanceFactor) : null;
+    if (!scratched) return { ok: true, type: "good", message: "좀비를 밀쳐내 부상자 없이 밤을 넘겼다. 경계 인원이 지쳤다." };
+    const injury = createInjury(1, false);
+    const injuryResult = addInjury(scratched, injury, random(3, 6), state.day);
+    return { ok: true, type: "good", message: `좀비를 밀쳐냈지만 ${scratched.name}이(가) 긁혔다. ${injury.name}, 체력 ${injuryResult.damage}.` };
   }
+  // Failed: someone gets hurt and some of the horde gets in among the stores.
+  const lossKey = state.resources.food >= state.resources.material ? "food" : "material";
+  const loss = Math.min(state.resources[lossKey], random(1, 3));
+  state.resources[lossKey] -= loss;
+  const lossText = loss ? ` 넘어온 좀비가 ${RESOURCE_NAMES[lossKey]} ${loss}을 망가뜨렸다.` : "";
   const victim = crew.length ? weightedPick(crew, injuryChanceFactor) : null;
   if (victim) {
     const injury = createInjury(2, false);
     const injuryResult = addInjury(victim, injury, random(6, 12), state.day);
-    return { ok: true, type: "bad", message: `좀비를 밀쳐내려다 ${victim.name}가 다쳤다. ${injury.name}, 체력 ${injuryResult.damage}.` };
+    return { ok: true, type: "bad", message: `좀비를 밀쳐내려다 ${victim.name}이(가) 다쳤다. ${injury.name}, 체력 ${injuryResult.damage}.${lossText}` };
   }
-  const foodLoss = Math.min(state.resources.food, 2);
-  state.resources.food -= foodLoss;
-  return { ok: true, type: "bad", message: `밀어내기에 실패해 식량 ${foodLoss}을 잃었다.` };
+  return { ok: true, type: "bad", message: `밀어내기에 실패했다.${lossText}` };
 }
 
 function resolveNightPersuade(event) {

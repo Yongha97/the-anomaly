@@ -1,5 +1,5 @@
 import { getState } from "../core/state.js";
-import { escapeHtml } from "../components/common.js";
+import { escapeHtml, itemIcon } from "../components/common.js";
 import { factionRelationLabel, tradePrice } from "../core/faction-system.js";
 import { ITEMS } from "../data/items.js";
 import { contactLine, damageRange, planAmmo, raidOutlook } from "../core/combat-system.js";
@@ -100,7 +100,7 @@ function renderTrade(state, faction) {
           const owned = ownedAmount(state, itemId);
           return `
           <div class="trade-row">
-            <div><b>${displayName(itemId)}</b><small>세력 재고 ${amount} · 내 보유 ${owned}</small></div>
+            <div>${ITEMS[itemId] ? itemIcon(itemId) : ""}<b>${displayName(itemId)}</b><small>세력 재고 ${amount} · 내 보유 ${owned}</small></div>
             <button class="secondary" data-action="trade" data-faction="${faction.id}" data-item="${itemId}" data-direction="buy" ${amount < 1 || state.resources.silver < buy ? "disabled" : ""}>구매 ${buy}</button>
             <button class="secondary" data-action="trade" data-faction="${faction.id}" data-item="${itemId}" data-direction="sell" ${owned < 1 ? "disabled" : ""}>판매 ${sell}</button>
           </div>

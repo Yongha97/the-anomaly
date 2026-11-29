@@ -1,7 +1,9 @@
 import { getState, jobModLines, STAT_KEYS, TASKS } from "../core/state.js";
 import { fatigueLabel, moodLabel } from "../core/member-system.js";
 import { TRAIT_EFFECTS } from "../core/trait-system.js";
-import { portraitUrl } from "../three/portrait.js";
+import { itemIconUrl, portraitUrl } from "../three/portrait.js";
+
+export const itemIcon = (id, extraClass = "") => `<img class="item-icon ${extraClass}" src="${itemIconUrl(id)}" alt="">`;
 
 export const escapeHtml = (value = "") => String(value)
   .replaceAll("&", "&amp;")
@@ -12,7 +14,7 @@ export const escapeHtml = (value = "") => String(value)
 export function faceHtml(member, extraClass = "") {
   return `
     <div class="pixel-face face-3d ${extraClass}">
-      <img src="${portraitUrl(member.appearance)}" alt="${escapeHtml(member.name)} 얼굴">
+      <img src="${portraitUrl(member.appearance, member.equipment?.armor)}" alt="${escapeHtml(member.name)} 얼굴">
     </div>
   `;
 }

@@ -84,6 +84,8 @@ function briefing(state) {
     const list = injured.map((member) => `${member.name}(${member.injuries.map((injury) => `${injury.name} ${Math.ceil(injury.daysRemaining ?? 0)}일`).join(", ")})`);
     items.push({ tone: "warn", text: `부상 치료 중 · ${list.join(", ")}` });
   }
+  const hungry = state.members.filter((member) => member.hungerDays > 0);
+  if (hungry.length) items.push({ tone: "bad", text: `굶주림 · ${hungry.map((member) => `${member.name} ${member.hungerDays}일째`).join(", ")}. 식량을 확보하세요` });
   const burnout = state.members.filter((member) => member.burnoutDays > 0);
   if (burnout.length) items.push({ tone: "bad", text: `번아웃 · ${burnout.map((member) => member.name).join(", ")} 휴식 필요` });
   if (state.members.length && state.morale < 45) items.push({ tone: "warn", text: `사기 저하 · 사기 ${state.morale}, 다툼과 이탈 위험이 커집니다` });

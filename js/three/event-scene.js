@@ -1,5 +1,6 @@
 import * as THREE from "../vendor/three.module.min.js";
 import { addInjuryMarks, buildCharacter, buildFacility, buildFence, buildFirepit, disposeTree, mat, mesh, poseWalk, updateInjuryMarkers } from "./models.js";
+import { equip, holdWeapon } from "./items.js";
 
 // Animated stage at the top of event, recruit and expedition-result modals.
 // Each modal's slot says which kind it is (data-kind="event" | "recruit" | "return").
@@ -122,12 +123,15 @@ function buildYard(state, night) {
   return { wall, flame: firepit.userData.flame };
 }
 
-function addActor(appearance, { x, z, targetX, facing = 1, phase = 0 }) {
-  const body = buildCharacter(appearance);
+// `who` is either a member (appearance + equipment) or a bare appearance for extras like zombies.
+function addActor(who, { x, z, targetX, facing = 1, phase = 0, weapon = "stowed" }) {
+  const member = who.appearance ? who : null;
+  const body = buildCharacter(member ? member.appearance : who);
+  const armed = member ? equip(body, member.equipment, weapon) : false;
   body.position.set(x, 0, z);
   body.rotation.y = facing * Math.PI / 2;
   stage.add(body);
-  return { body, startX: x, targetX, phase, facing };
+  return { body, startX: x, targetX, phase, facing, armed };
 }
 
 // Walk from startX to targetX between `from` and `to` seconds; stand still otherwise.
@@ -139,7 +143,7 @@ function walk(actor, time, from = 0, to = WALK_IN, swing = 0.5) {
 }
 
 function giveRifle(actor, armband = true) {
-  actor.body.userData.arms[1].add(mesh(new THREE.BoxGeometry(0.05, 0.5, 0.07), "#1c1c1a", [0, -0.42, 0.06]));
+  holdWeapon(actor.body, "rifle");
   if (armband) actor.body.userData.arms[0].add(mesh(new THREE.BoxGeometry(0.1, 0.06, 0.11), "#a03a2c", [0, -0.06, 0]));
 }
 
@@ -148,12 +152,13 @@ function giveClub(actor) {
 }
 
 // A line of people walking in from the left and stopping between x = startAt and further left.
-function lineUp(members, { startAt = -1.3, gap = 0.75, from = -7.5 } = {}) {
-  return members.slice(0, 5).map((member, index) => addActor(member.appearance, {
+function lineUp(members, { startAt = -1.3, gap = 0.75, from = -7.5, weapon = "stowed" } = {}) {
+  return members.slice(0, 5).map((member, index) => addActor(member, {
     x: from - index * 0.7,
     z: index % 2 ? -0.5 : 0.4,
     targetX: startAt - index * gap,
     phase: index * 0.37,
+    weapon,
   }));
 }
 
@@ -266,7 +271,7 @@ function lookAround(actors, time) {
 }
 
 function factionDirector(members, event) {
-  const squad = lineUp(members);
+  const squad = lineUp(members, { weapon: "hand" });
   const enemies = armedGroup(event.contact?.count ?? 3);
   return (time) => {
     squad.forEach((actor) => walk(actor, time));
@@ -281,7 +286,7 @@ function factionDirector(members, event) {
 // A lone survivor steps out of the ruins with hands raised: clearly a separate encounter.
 function strangerDirector(members, offer) {
   const squad = lineUp(members, { from: -4.5 });
-  const stranger = addActor(offer.member.appearance, { x: 7, z: 0.1, targetX: 1.5, facing: -1, phase: 0.2 });
+  const stranger = addActor(offer.member, { x: 7, z: 0.1, targetX: 1.5, facing: -1, phase: 0.2 });
   if (offer.affiliation?.id) giveRifle(stranger);
   return (time) => {
     squad.forEach((actor) => walk(actor, time, 0, 1.4));
@@ -304,7 +309,7 @@ function returnDirector(members, recruitedIds = []) {
   const squad = members.slice(0, 5).map((member, index) => {
     const injured = member.injuries?.length > 0;
     const recruit = recruitedIds.includes(member.id);
-    const actor = addActor(member.appearance, {
+    const actor = addActor(member, {
       x: -7.5 - index * 0.8,
       z: index % 2 ? -0.5 : 0.4,
       targetX: 2.4 - index * 1.05,
@@ -345,13 +350,13 @@ function returnDirector(members, recruitedIds = []) {
 function defenders(home, watcherIds = []) {
   const watchers = home.filter((member) => watcherIds.includes(member.id));
   const others = home.filter((member) => !watcherIds.includes(member.id));
-  const atGate = watchers.slice(0, 3).map((member, index) => addActor(member.appearance, {
-    x: 1.2 - index * 0.5, z: index % 2 ? -0.6 : 0.5, targetX: 1.2 - index * 0.5, phase: index * 0.3,
+  const atGate = watchers.slice(0, 3).map((member, index) => addActor(member, {
+    x: 1.2 - index * 0.5, z: index % 2 ? -0.6 : 0.5, targetX: 1.2 - index * 0.5, phase: index * 0.3, weapon: "hand",
   }));
-  const runners = others.slice(0, 5 - atGate.length).map((member, index) => addActor(member.appearance, {
-    x: -3.6, z: index % 2 ? -0.4 : 0.6, targetX: 0.4 - atGate.length * 0.5 - index * 0.7, phase: index * 0.41 + 0.2,
+  const runners = others.slice(0, 5 - atGate.length).map((member, index) => addActor(member, {
+    x: -3.6, z: index % 2 ? -0.4 : 0.6, targetX: 0.4 - atGate.length * 0.5 - index * 0.7, phase: index * 0.41 + 0.2, weapon: "hand",
   }));
-  [...atGate, ...runners].forEach(giveClub);
+  [...atGate, ...runners].forEach((actor) => { if (!actor.armed) giveClub(actor); });
   return { atGate, runners, all: [...atGate, ...runners] };
 }
 
@@ -406,8 +411,8 @@ function wallBreachDirector(state, event, home) {
 function refugeesDirector(state, home) {
   buildYard(state, false);
   const leader = home.find((member) => member.leader) ?? home[0];
-  const guard = leader ? addActor(leader.appearance, { x: -3.4, z: 0.3, targetX: 1.1, phase: 0.1 }) : null;
-  const watchers = home.filter((member) => member !== leader).slice(0, 3).map((member, index) => addActor(member.appearance, {
+  const guard = leader ? addActor(leader, { x: -3.4, z: 0.3, targetX: 1.1, phase: 0.1 }) : null;
+  const watchers = home.filter((member) => member !== leader).slice(0, 3).map((member, index) => addActor(member, {
     x: -2.6 - index * 0.4, z: index % 2 ? -0.7 : 0.7, targetX: -0.6 - index * 0.6, phase: index * 0.3 + 0.4,
   }));
   const refugees = [0, 1, 2].map((index) => {
@@ -444,9 +449,9 @@ function conflictDirector(state, home) {
     }
   }));
   if (!pair[1]) return () => {};
-  const left = addActor(pair[0].appearance, { x: -0.55, z: 0.3, targetX: -0.55, facing: 1, phase: 0 });
-  const right = addActor(pair[1].appearance, { x: 0.55, z: 0.3, targetX: 0.55, facing: -1, phase: 0.5 });
-  const crowd = home.filter((member) => !pair.includes(member)).slice(0, 3).map((member, index) => addActor(member.appearance, {
+  const left = addActor(pair[0], { x: -0.55, z: 0.3, targetX: -0.55, facing: 1, phase: 0 });
+  const right = addActor(pair[1], { x: 0.55, z: 0.3, targetX: 0.55, facing: -1, phase: 0.5 });
+  const crowd = home.filter((member) => !pair.includes(member)).slice(0, 3).map((member, index) => addActor(member, {
     x: [-2.4, 2.2, -3][index], z: [-0.8, -0.6, 0.6][index], targetX: [-1.7, 1.6, -2.3][index], facing: index === 1 ? -1 : 1, phase: index * 0.3,
   }));
   return (time) => {

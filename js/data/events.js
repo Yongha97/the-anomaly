@@ -13,6 +13,7 @@ export const BASE_EVENTS = [
     description: "지친 생존자들이 거점 문을 두드립니다. 아이는 없지만 모두 며칠째 굶은 상태입니다.",
     choices: [
       { id: "accept", label: "한 명을 살펴본다", hint: "신원 확인 후 영입 결정" },
+      { id: "accept_all", label: "모두 받아들인다", hint: "최대 3명 합류 · 신원은 확인하지 않음" },
       { id: "support", label: "식량 4를 지원한다", hint: "우호 세력 관계 소폭 상승" },
       { id: "refuse", label: "문을 열지 않는다", hint: "자원 보존, 일부 무드 감소" },
     ],

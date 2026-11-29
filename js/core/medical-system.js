@@ -19,7 +19,10 @@ export function createInjury(danger, risky) {
 export function addInjury(member, injury, damage, day) {
   const taken = harmDamage(member, damage);
   member.hp = Math.max(1, member.hp - taken);
-  member.injuries.push(injury);
+  // At most three wounds: a fresh hit on someone already badly hurt prolongs the worst one instead.
+  if (member.injuries.length >= 3) {
+    member.injuries.reduce((a, b) => (b.daysRemaining > a.daysRemaining ? b : a)).daysRemaining += 2;
+  } else member.injuries.push(injury);
   member.history.push(`${day}일 차, ${injury.name} 부상을 입었다.`);
   applyMood(member, adjustInjuryMood(member, injury.severity === "major" ? -8 : -4), `${injury.name} 부상`, day);
   let combatLoss = 0;
@@ -42,6 +45,15 @@ export function processMedicalDay({ members, clinicLevel, medicine, day }) {
         notes.push(`${member.name}이(가) 재활을 마쳤다.`);
       }
     }
+  });
+
+  // Minor wounds heal on their own a day at a time; major ones need the clinic.
+  members.forEach((member) => {
+    member.injuries.forEach((injury) => { if (injury.severity === "minor") injury.daysRemaining -= 1; });
+    const healed = member.injuries.filter((injury) => injury.daysRemaining <= 0);
+    if (!healed.length) return;
+    member.injuries = member.injuries.filter((injury) => injury.daysRemaining > 0);
+    notes.push(`${member.name}의 ${healed.map((injury) => injury.name).join(", ")}이(가) 저절로 나았다.`);
   });
 
   const patients = members

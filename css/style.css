@@ -468,6 +468,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .home-notes li.bad { border-left-color: var(--red); color: #f0c4bc; }
 .home-notes li.good { border-left-color: var(--green); }
 .briefing li.info::before { color: var(--blue); }
+.report-headline { margin: 6px 0 0; font-size: 15px; font-weight: 800; color: var(--green); }
+.report-headline.bad { color: #f0a094; }
+.report-still { margin: 0 0 6px; color: var(--muted); font-size: 13px; }
+.report-section ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.report-section li { padding: 6px 9px; font-size: 13px; line-height: 1.5; background: #141914; border-left: 2px solid var(--line-light); }
+.report-section.bad li { border-left-color: var(--red); }
+.report-section.good li { border-left-color: var(--green); }
 .launch-block { margin: 0 2px 8px; color: #f0c4bc; font-size: 13px; }
 /* While a modal is open the 3D field stops drawing, so hide its floating name tags too. */
 .app:has(.modal-backdrop) .scene-labels { visibility: hidden; }

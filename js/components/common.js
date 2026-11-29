@@ -157,24 +157,29 @@ export function reportModal() {
   const report = getState().report;
   if (!report) return "";
   const labels = { food: "식량", material: "자재", medicine: "의약품", silver: "은", morale: "사기" };
+  const changes = Object.entries(report.deltas).filter(([, value]) => value !== 0);
   return `
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="하루 보고서">
       <section class="modal">
         <div class="modal-head">
           <span class="eyebrow">DAILY REPORT</span>
           <h2>${report.day}일 차 보고서</h2>
-          <p>오늘 거점에서 일어난 일을 정리했습니다.</p>
+          ${report.headline ? `<p class="report-headline ${report.headline.tone}">${escapeHtml(report.headline.text)}</p>` : ""}
         </div>
         <div class="modal-body">
-          <div class="report-delta">
-            ${Object.entries(report.deltas).map(([key, value]) => `
-              <div class="delta">
-                <span>${labels[key]}</span>
-                <b class="${value < 0 ? "minus" : value === 0 ? "zero" : ""}">${value > 0 ? "+" : ""}${value}</b>
-              </div>
-            `).join("")}
-          </div>
-          <div class="log-list">${report.notes.map((note) => `<div class="log">${escapeHtml(note)}</div>`).join("")}</div>
+          ${changes.length ? `
+            <div class="report-delta">
+              ${changes.map(([key, value]) => `
+                <div class="delta"><span>${labels[key]}</span><b class="${value < 0 ? "minus" : ""}">${value > 0 ? "+" : ""}${value}</b></div>
+              `).join("")}
+            </div>
+          ` : `<p class="report-still">자원 변화 없음</p>`}
+          ${(report.sections ?? [{ title: "", lines: report.notes ?? [] }]).map((section) => `
+            <section class="report-section ${section.tone ?? ""}">
+              ${section.title ? `<h3 class="brief-title">${section.title}</h3>` : ""}
+              <ul>${section.lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>
+            </section>
+          `).join("")}
         </div>
         <div class="modal-actions"><button class="primary" data-action="close-report">확인하고 계속</button></div>
       </section>

@@ -43,7 +43,7 @@ export function workEfficiency(member) {
   if (member.injuries?.some((injury) => injury.severity === "major")) efficiency *= .65;
   else if (member.injuries?.length) efficiency *= .85;
   if (member.rehabDays > 0) efficiency *= .75;
-  return Math.max(.2, efficiency);
+  return Math.max(.2, efficiency) * (member.freeloader ? .2 : 1); // a freeloader barely lifts a finger
 }
 
 export function effectiveStat(member, key) {
@@ -64,6 +64,7 @@ export function applyMood(member, amount, reason, day) {
 
 export function processBurnout(member, day) {
   const notes = [];
+  const restingOff = member.burnoutDays > 0;
   if (member.burnoutDays > 0) {
     member.burnoutDays -= 1;
     if (member.burnoutDays === 0) {
@@ -72,7 +73,7 @@ export function processBurnout(member, day) {
     }
   }
 
-  member.lowMoodDays = member.mood <= 19 ? member.lowMoodDays + 1 : 0;
+  member.lowMoodDays = !restingOff && member.mood <= 19 ? member.lowMoodDays + 1 : 0;
   if (member.lowMoodDays >= 3 && member.burnoutDays === 0) {
     member.burnoutDays = Math.max(2, 5 - Math.floor(getStat(member, "mental") / 3));
     member.lowMoodDays = 0;

@@ -543,7 +543,8 @@ export function launchExpedition() {
 // The squad is back: write up what happened at home while they were gone, then settle the trip itself.
 function returnExpedition() {
   const expedition = state.expedition;
-  if (expedition?.status !== "away") return;
+  if (!["away", "active"].includes(expedition?.status)) return;
+  expedition.outcomes = []; // a retried return starts clean
   const markIndex = state.logs.findIndex((log) => log.mark === expedition.mark);
   // Fallback by day if the departure entry was trimmed from an old save.
   const sinceDeparture = markIndex >= 0 ? state.logs.slice(0, markIndex) : state.logs.filter((log) => log.day > expedition.departDay);
@@ -556,7 +557,8 @@ function returnExpedition() {
   resolveExpedition();
 }
 
-const expeditionDue = () => state.expedition?.status === "away" && state.day >= state.expedition.returnDay;
+// "active" only exists mid-resolution; a save stuck there (old crash) is retried as a due return.
+const expeditionDue = () => ["away", "active"].includes(state.expedition?.status) && state.day >= state.expedition.returnDay;
 
 // Nobody left at home: skip straight to the return, day by day (the return report covers these days).
 export function waitForExpedition() {
@@ -572,7 +574,12 @@ export function waitForExpedition() {
 function resolveExpedition() {
   const expedition = state.expedition;
   if (!expedition) return;
-  const members = expedition.members.map((id) => state.members.find((member) => member.id === id));
+  const members = expedition.members.map((id) => state.members.find((member) => member.id === id)).filter(Boolean);
+  if (!members.length) {
+    expedition.outcomes.push({ type: "death", title: "원정대 소식 끊김", text: "돌아온 사람이 없다." });
+    finalizeExpeditionResult();
+    return;
+  }
   const leader = members.find((member) => member.id === expedition.leaderId) ?? members[0];
   const leadership = getStat(leader, "leadership");
   const gearTotals = members.reduce((totals, member) => {
@@ -799,7 +806,7 @@ export function passDay() {
   const homeMembers = state.members.filter((member) => member.task !== "원정");
   const counts = Object.fromEntries(TASKS.map((task) => [task, homeMembers.filter((member) => member.task === task)]));
   const sumEffective = (members, statKey) => members.reduce((sum, member) => sum + effectiveStat(member, statKey) * taskGroupFactor(member, members.length), 0);
-  const reportNotes = [];
+  const sections = { food: [], crisis: [], care: [], people: [] }; // daily report, grouped
 
   const foodMade = Math.floor(sumEffective(counts["농사"], "farming") * .7);
   const materialMade = Math.floor((sumEffective(counts["건축"], "building") + sumEffective(counts["제작"], "crafting")) * .35);
@@ -825,7 +832,7 @@ export function passDay() {
   if (!nightEvent) state.lastNight = { type: nightType, text: nightText };
   if (banditResult) state.eventResult = { source: "night", title: "밤의 강도", type: nightType, text: nightText, lines: [] };
 
-  reportNotes.push(...applyTaskRelationshipMood(homeMembers, processedDay));
+  sections.people.push(...applyTaskRelationshipMood(homeMembers, processedDay));
   homeMembers.forEach((member) => {
     if (member.burnoutDays > 0) member.task = "휴식";
     // Natural recovery: rest +15, working +5, halved while injured, none on a hungry day.
@@ -837,7 +844,7 @@ export function passDay() {
     } else {
       member.fatigue = Math.min(100, member.fatigue + 7);
       const growth = addTaskExperience(member, member.task, traitXp(member, member.task === "훈련" ? 5 : 2), processedDay);
-      if (growth) reportNotes.push(growth);
+      if (growth) sections.people.push(growth);
       if (member.fatigue >= 75) applyMood(member, -2, "과로", processedDay);
     }
     if (member.trait === "야심" && !member.leader) {
@@ -864,12 +871,12 @@ export function passDay() {
       const wasted = Math.min(state.resources.food, random(1, 2));
       state.resources.food -= wasted;
       fed.forEach((member) => applyMood(member, -2, "형편없는 식사", processedDay)); // mental softening rounds this to -1
-      reportNotes.push(`요리를 망쳐 식량 ${wasted}을 버렸고 모두의 무드가 떨어졌다.`);
+      sections.food.push(`요리를 망쳐 식량 ${wasted}을 버렸고 모두의 무드가 떨어졌다.`);
     } else {
       const feast = roll >= 1 - feastChance;
       const lift = (cookScore >= 8 ? 2 : 1) + (feast ? 1 : 0);
       fed.forEach((member) => applyMood(member, lift, feast ? "특별한 식사" : "맛있는 식사", processedDay));
-      reportNotes.push(feast ? `요리 담당자가 특식을 차려 모두의 무드가 ${lift} 올랐다.` : `요리 담당자가 식사를 차려 모두의 무드가 ${lift} 올랐다.`);
+      sections.food.push(feast ? `요리 담당자가 특식을 차려 모두의 무드가 ${lift} 올랐다.` : `요리 담당자가 식사를 차려 모두의 무드가 ${lift} 올랐다.`);
       if (cookScore >= 4 || feast) {
         const speedup = feast ? 2 : 1;
         const nourished = fed.filter((member) => member.injuries?.length);
@@ -878,7 +885,7 @@ export function passDay() {
           injury.daysRemaining = Math.max(1, injury.daysRemaining - speedup);
           member.hp = Math.min(100, member.hp + 2);
         });
-        if (nourished.length) reportNotes.push(`영양가 있는 식사로 부상자 ${nourished.length}명의 체력이 오르고 회복이 ${speedup}일 빨라졌다.`);
+        if (nourished.length) sections.care.push(`영양가 있는 식사로 부상자 ${nourished.length}명의 체력이 오르고 회복이 ${speedup}일 빨라졌다.`);
       }
     }
   }
@@ -898,7 +905,7 @@ export function passDay() {
   if (starving.size) {
     const names = [...starving].map((member) => `${member.name}${member.hungerDays > 1 ? `(${member.hungerDays}일째)` : ""}`).join(", ");
     const text = `식량이 모자라 ${starving.size}명이 굶었다: ${names}. 체력과 무드가 떨어졌다.`;
-    reportNotes.push(text);
+    sections.crisis.push(text);
     state.logs.unshift({ day: processedDay, type: "bad", text, kind: "hunger" });
   }
   const optimists = homeMembers.filter((member) => member.trait === "낙천");
@@ -910,7 +917,7 @@ export function passDay() {
       lifted.push(other.name);
     });
   });
-  if (lifted.length) reportNotes.push("낙천적인 동료가 침체한 사람들의 기분을 조금 끌어올렸다.");
+  if (lifted.length) sections.people.push("낙천적인 동료가 침체한 사람들의 기분을 조금 끌어올렸다.");
 
   const clinicLevel = state.facilities.find((item) => item.id === "clinic").level;
   const medicalResult = processMedicalDay({
@@ -920,13 +927,14 @@ export function passDay() {
     day: processedDay,
   });
   state.resources.medicine = Math.max(0, state.resources.medicine - medicalResult.medicineUsed);
-  reportNotes.push(...medicalResult.notes);
+  sections.care.push(...medicalResult.notes);
 
   const conversationNotes = processDailyConversation(homeMembers, processedDay);
-  reportNotes.push(...conversationNotes);
-  homeMembers.forEach((member) => reportNotes.push(...processBurnout(member, processedDay)));
-  reportNotes.push(...processDefectors(processedDay));
-  reportNotes.push(...processMemberFights(processedDay));
+  sections.people.push(...conversationNotes);
+  homeMembers.forEach((member) => sections.crisis.push(...processBurnout(member, processedDay)));
+  sections.crisis.push(...processDefectors(processedDay));
+  sections.crisis.push(...processPettyTheft(processedDay));
+  sections.crisis.push(...processMemberFights(processedDay));
   state.morale = state.members.length
     ? Math.round(state.members.reduce((sum, member) => sum + member.mood, 0) / state.members.length)
     : 0;
@@ -934,7 +942,7 @@ export function passDay() {
   state.nightContact = null;
   state.expeditionsToday = 0;
   tickFactions(state.factions);
-  reportNotes.push(...processMercenaryContracts());
+  sections.people.push(...processMercenaryContracts());
   if (!nightEvent) state.logs.unshift({ day: processedDay, type: nightType, text: nightText, kind: "night" });
   conversationNotes.forEach((text) => state.logs.unshift({ day: processedDay, type: "", text }));
   medicalResult.notes.forEach((text) => state.logs.unshift({ day: processedDay, type: text.includes("사고") ? "bad" : text.includes("성공") ? "good" : "", text }));
@@ -947,15 +955,21 @@ export function passDay() {
       silver: state.resources.silver - before.silver,
       morale: state.morale - before.morale,
     },
-    notes: [
-      starving.size
-        ? `거점 인원 ${homeMembers.length}명 중 ${fed.length}명만 먹었다. 식량 ${foodUsed} 소비.`
-        : `거점 인원 ${homeMembers.length}명이 식량 ${foodUsed}을 소비했다.`,
-      foodMade ? `농사 담당자가 식량 ${foodMade}을 생산했다.` : "오늘은 식량을 생산하지 못했다.",
-      materialMade ? `작업을 통해 자재 ${materialMade}을 확보했다.` : "자재 생산이 없었다.",
-      `지난밤 · ${nightText}`,
-      ...reportNotes,
-    ],
+    headline: reportHeadline({ starving, nightType, nightText, sections }),
+    sections: [
+      { title: "식사 · 생산", lines: [
+        !homeMembers.length ? "거점에 아무도 없었다."
+          : !fed.length ? `식량이 없어 아무도 먹지 못했다.`
+          : starving.size ? `${homeMembers.length}명 중 ${fed.length}명만 먹었다.`
+          : `${homeMembers.length}명 모두 식사했다.`,
+        foodMade || materialMade ? `생산: ${[foodMade && `식량 +${foodMade}`, materialMade && `자재 +${materialMade}`].filter(Boolean).join(", ")}` : "",
+        ...sections.food,
+      ].filter(Boolean) },
+      { title: "지난밤", lines: [nightText], tone: nightType },
+      { title: "위기", lines: tidyBurnout(sections.crisis).filter((line) => !line.includes("회복했다")), tone: "bad" },
+      { title: "치료", lines: sections.care },
+      { title: "사람들", lines: groupSameLines([...tidyBurnout(sections.crisis).filter((line) => line.includes("회복했다")), ...sections.people]) },
+    ].filter((section) => section.lines.length),
   };
   if (nightEvent) state.pendingEvent = nightEvent;
   else if (expeditionDue()) returnExpedition();
@@ -966,9 +980,41 @@ export function passDay() {
       facilities: state.facilities,
       cooldowns: state.eventCooldowns,
     });
+    if (event?.id === "refugees") {
+      const free = Math.max(0, barracksCapacity() - state.members.length);
+      const all = event.choices.find((choice) => choice.id === "accept_all");
+      if (all) all.hint = `남은 자리 ${free} · ${Math.min(3, free)}명 합류, 신원은 확인하지 않음`;
+    }
     if (event) state.pendingEvent = event;
   }
   notify();
+}
+
+// The one thing to read first in the daily report.
+function reportHeadline({ starving, nightType, nightText, sections }) {
+  if (starving.size) return { tone: "bad", text: `식량이 모자라 ${starving.size}명이 굶었습니다.` };
+  if (sections.crisis.some((line) => line.includes("도망") || line.includes("사망"))) return { tone: "bad", text: "구성원을 잃었습니다." };
+  if (nightType === "bad") return { tone: "bad", text: "밤사이 피해가 있었습니다." };
+  if (sections.crisis.some((line) => !line.includes("회복했다"))) return { tone: "bad", text: "공동체에 문제가 생겼습니다." };
+  return { tone: "good", text: nightText === "조용히 지나갔다." ? "조용한 하루였습니다." : "큰 피해 없이 하루를 넘겼습니다." };
+}
+
+// "A은(는) X." + "B은(는) X." -> "A, B은(는) X." so the same news is read once.
+function groupSameLines(lines) {
+  const groups = new Map();
+  lines.forEach((line) => {
+    const match = line.match(/^(\S+?)은\(는\) (.+)$/);
+    const key = match ? match[2] : line;
+    if (!groups.has(key)) groups.set(key, { names: [], line });
+    if (match) groups.get(key).names.push(match[1]);
+  });
+  return [...groups.entries()].map(([rest, { names, line }]) => (names.length > 1 ? `${names.join(", ")}은(는) ${rest}` : line));
+}
+
+// Someone who recovers and burns out again the same day reads as one line, not two contradicting ones.
+function tidyBurnout(lines) {
+  const relapsed = lines.filter((line) => line.endsWith("번아웃에 빠져 강제로 휴식한다.")).map((line) => line.split("이(가) ")[0]);
+  return lines.filter((line) => !relapsed.some((name) => line === `${name}이(가) 번아웃에서 회복했다.`));
 }
 
 export function closeReport() {
@@ -1302,6 +1348,7 @@ function resolveBaseEventChoice(event, choiceId) {
       state.pendingRecruit = createRecruitOffer({ source: "refugees", affiliated: false, faction: null, foundBy: "거점" });
       return { ok: true, message: `${state.pendingRecruit.member.name}의 소속과 신원을 확인해야 한다.` };
     }
+    if (choiceId === "accept_all") return acceptAllRefugees();
     if (choiceId === "support") {
       if (state.resources.food < 4) return { ok: false, message: "식량이 4개 필요합니다." };
       state.resources.food -= 4;
@@ -1748,7 +1795,7 @@ function dismissMember(member, day, cause) {
 function applyCombatConsequences(members, result, sourceName) {
   const notes = [];
   members.forEach((member) => {
-    if (Math.random() < result.casualtyRisk * injuryChanceFactor(member)) {
+    if (Math.random() < result.casualtyRisk * .6 * injuryChanceFactor(member)) {
       const rolled = random(result.damageMin ?? 7, result.damageMax ?? 16);
       const injury = createInjury(result.outcome === "defeat" ? 5 : 3, rolled >= Math.ceil(((result.damageMin ?? 7) + (result.damageMax ?? 16)) / 2));
       const injuryResult = addInjury(member, injury, rolled, state.day);
@@ -1778,7 +1825,8 @@ function applyCombatConsequences(members, result, sourceName) {
 function processMercenaryContracts() {
   const notes = [];
   const leaving = [];
-  state.members.filter((member) => member.membership === "mercenary").forEach((member) => {
+  // A contract is on hold while the mercenary is away on an expedition (no pay, no countdown).
+  state.members.filter((member) => member.membership === "mercenary" && member.task !== "원정").forEach((member) => {
     if (state.resources.silver < member.contract.dailySilver) {
       leaving.push(member);
       notes.push(`${member.name}의 일당 은을 지급하지 못해 용병이 떠났다.`);
@@ -2066,6 +2114,67 @@ function replaceRecruitOutcome(offer, outcome) {
 
 function barracksCapacity() {
   return 2 + state.facilities.find((facility) => facility.id === "barracks").level * 2;
+}
+
+// A hidden thief skims silver and food every few days while at home. Only the loss is noticed, not who did it.
+function processPettyTheft(day) {
+  const notes = [];
+  state.members.filter((member) => member.thief && member.task !== "원정" && day >= member.thief.nextDay).forEach((member) => {
+    member.thief.nextDay = day + random(2, 4);
+    const food = Math.min(state.resources.food, random(1, 3));
+    const silver = Math.min(state.resources.silver, random(1, 3));
+    state.resources.food -= food;
+    state.resources.silver -= silver;
+    const taken = [food && `식량 ${food}`, silver && `은 ${silver}`].filter(Boolean).join(", ");
+    if (!taken) return;
+    const text = `창고에서 ${taken}이(가) 사라졌다. 누가 손을 댄 것 같다.`;
+    notes.push(text);
+    state.logs.unshift({ day, type: "bad", text });
+  });
+  return notes;
+}
+
+// Taking in the whole group unchecked: up to three join at once, and 80% of the time one of them is trouble —
+// a spy who later robs the place and runs, or a hothead who clashes with everyone.
+function acceptAllRefugees() {
+  const free = barracksCapacity() - state.members.length;
+  if (free < 1) return { ok: false, message: "막사 정원이 가득 찼습니다." };
+  const joined = Array.from({ length: Math.min(3, free) }, () => {
+    const { member } = createRecruitOffer({ source: "refugees", affiliated: false, faction: null, foundBy: "거점" });
+    delete member.defector; // the group's risk is decided below, not per person
+    return member;
+  });
+  if (Math.random() < .8) {
+    const trouble = pick(joined);
+    const kind = pick(["spy", "hothead", "thief", "freeloader"]);
+    if (kind === "spy") {
+      const hostile = Object.values(state.factions).sort((a, b) => a.relation - b.relation)[0];
+      trouble.defector = { factionId: hostile.id, daysLeft: random(5, 8) };
+    } else if (kind === "hothead") {
+      trouble.trait = "다혈질";
+      trouble.troublemaker = true;
+      trouble.loyalty = random(25, 40);
+    } else if (kind === "thief") {
+      trouble.thief = { nextDay: state.day + random(2, 4) };
+    } else {
+      trouble.freeloader = true;
+    }
+  }
+  joined.forEach((member) => {
+    member.history = [`${state.day}일 차, 거점으로 찾아온 난민 무리와 함께 합류했다.`];
+    state.members.push(member);
+    ensureRelationshipsFor(member, state.members);
+  });
+  // A troublemaker starts off on the wrong foot with everyone, which feeds fights and conflict events.
+  joined.filter((member) => member.troublemaker).forEach((member) => {
+    state.members.filter((other) => other !== member).forEach((other) => {
+      member.relationships[other.id] = -30;
+      other.relationships[member.id] = -30;
+    });
+  });
+  state.members.forEach((member) => applyMood(member, 2, "난민 영입", state.day));
+  const names = joined.map((member) => member.name).join(", ");
+  return { ok: true, type: "good", message: joined.length < 3 ? `자리가 모자라 ${joined.length}명만 받아들였다: ${names}.` : `난민 3명을 모두 받아들였다: ${names}.` };
 }
 
 function createRecruitOffer({ source, affiliated, faction, foundBy }) {

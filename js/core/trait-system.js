@@ -51,9 +51,10 @@ export function harmDamage(member, damage) {
 }
 
 export function injuryChanceFactor(member) {
-  if (member?.trait === "겁쟁이") return 0.6;
-  if (member?.trait === "생존본능") return 0.75;
-  return 1;
+  const wounded = member?.injuries?.length ? 0.5 : 1; // the already-hurt hang back
+  if (member?.trait === "겁쟁이") return 0.6 * wounded;
+  if (member?.trait === "생존본능") return 0.75 * wounded;
+  return wounded;
 }
 
 export function adjustCrisisMood(member, amount) {

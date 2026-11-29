@@ -354,6 +354,8 @@ export function assignTask(memberId, task) {
   notify();
 }
 
+const needsRest = (member) => member.hp < 30 || member.fatigue >= 75;
+
 export function autoAssign() {
   const preferredTasks = ["경계", "의학", "농사", "요리", "건축", "제작"];
   const used = new Set();
@@ -361,7 +363,7 @@ export function autoAssign() {
     let best = null;
     let bestScore = -1;
     state.members.forEach((member) => {
-      if (used.has(member.id) || member.task === "원정" || member.hp < 28 || expeditionBlockReason(member)) return;
+      if (used.has(member.id) || member.task === "원정" || needsRest(member) || expeditionBlockReason(member)) return;
       const statKey = TASK_STAT[task];
       let score = getStat(member, statKey);
       if (member.trait === "겁쟁이") {
@@ -378,7 +380,7 @@ export function autoAssign() {
       used.add(best.id);
     }
   });
-  state.members.filter((member) => member.hp < 28 || member.burnoutDays > 0).forEach((member) => { member.task = "휴식"; });
+  state.members.filter((member) => member.task !== "원정" && (needsRest(member) || member.burnoutDays > 0)).forEach((member) => { member.task = "휴식"; });
   toast("현재 능력과 거점 상황에 맞춰 배치했습니다.");
   notify();
 }
@@ -838,18 +840,28 @@ export function passDay() {
   sections.people.push(...applyTaskRelationshipMood(homeMembers, processedDay));
   homeMembers.forEach((member) => {
     if (member.burnoutDays > 0) member.task = "휴식";
-    // Natural recovery: rest +15, working +5, halved while injured, none on a hungry day.
-    const recovery = starving.has(member) ? 0 : Math.ceil((member.task === "휴식" ? 15 : 5) / (member.injuries?.length ? 2 : 1));
+    // HP = the body (slow, hurt by wounds/hunger). Fatigue = today's wear (fast, from work).
+    // Natural HP recovery: rest +15, working +5; halved while injured or exhausted (75+); none on a hungry day.
+    const slowed = (member.injuries?.length ? 2 : 1) * (member.fatigue >= 75 ? 2 : 1);
+    const recovery = starving.has(member) ? 0 : Math.ceil((member.task === "휴식" ? 15 : 5) / slowed);
     member.hp = Math.min(100, member.hp + recovery);
+    // Overworked people have accidents.
+    if (member.fatigue >= 90 && member.task !== "휴식" && Math.random() < .15) {
+      const injury = createInjury(1, false);
+      const hurt = addInjury(member, injury, random(3, 6), processedDay);
+      sections.crisis.push(`${member.name}이(가) 지친 몸으로 일하다 사고를 당했다. ${injury.name}, 체력 ${hurt.damage}.`);
+    }
     if (member.task === "휴식") {
-      member.fatigue = Math.max(0, member.fatigue - 18);
+      member.fatigue = Math.max(0, member.fatigue - 25);
       applyMood(member, 2, "충분한 휴식", processedDay);
     } else {
-      member.fatigue = Math.min(100, member.fatigue + 7);
+      // A weakened body (HP under 50) tires half again as fast.
+      member.fatigue = Math.min(100, member.fatigue + Math.round(10 * (member.hp < 50 ? 1.5 : 1)));
       const growth = addTaskExperience(member, member.task, traitXp(member, member.task === "훈련" ? 5 : 2), processedDay);
       if (growth) sections.people.push(growth);
       if (member.fatigue >= 75) applyMood(member, -2, "과로", processedDay);
     }
+    member.fatigue = Math.max(0, member.fatigue - 4); // a night's sleep, for everyone at home
     if (member.trait === "야심" && !member.leader) {
       const idle = member.task === "휴식" && member.hp >= 50 && member.burnoutDays === 0 && member.rehabDays === 0;
       const best = Math.max(...STAT_KEYS.map((stat) => getStat(member, stat.key)));

@@ -43,6 +43,8 @@ export function workEfficiency(member) {
   if (member.injuries?.some((injury) => injury.severity === "major")) efficiency *= .65;
   else if (member.injuries?.length) efficiency *= .85;
   if (member.rehabDays > 0) efficiency *= .75;
+  if (member.hp < 25) efficiency *= .6; // a battered body can't pull its weight
+  else if (member.hp < 50) efficiency *= .85;
   return Math.max(.2, efficiency) * (member.freeloader ? .6 : 1); // a freeloader slacks off
 }
 

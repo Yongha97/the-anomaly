@@ -241,7 +241,7 @@ const initialState = () => {
 let state = initialState();
 const listeners = new Set();
 const LOG_LIMIT = 100;
-const TRANSIENT_KEYS = ["toast", "newGameArmed"]; // UI-only, never saved
+const TRANSIENT_KEYS = ["toast", "newGameArmed", "battleArmed"]; // UI-only, never saved
 
 export const getState = () => state;
 
@@ -828,9 +828,11 @@ export function passDay() {
   reportNotes.push(...applyTaskRelationshipMood(homeMembers, processedDay));
   homeMembers.forEach((member) => {
     if (member.burnoutDays > 0) member.task = "휴식";
+    // Natural recovery: rest +15, working +5, halved while injured, none on a hungry day.
+    const recovery = starving.has(member) ? 0 : Math.ceil((member.task === "휴식" ? 15 : 5) / (member.injuries?.length ? 2 : 1));
+    member.hp = Math.min(100, member.hp + recovery);
     if (member.task === "휴식") {
       member.fatigue = Math.max(0, member.fatigue - 18);
-      member.hp = Math.min(100, member.hp + 4);
       applyMood(member, 2, "충분한 휴식", processedDay);
     } else {
       member.fatigue = Math.min(100, member.fatigue + 7);
@@ -1030,8 +1032,10 @@ export function closeEventResult() {
 export function openBaseView(type = "base", factionId = null) {
   state.uiView = { type, factionId };
   if (factionId) state.battleFactionId = factionId;
-  if (type === "battle" && state.factions[factionId]) {
-    state.battleContact = rollContact({ situation: "faction", day: state.day, faction: state.factions[factionId] });
+  state.battleArmed = null;
+  const sameScout = state.battleContact?.factionId === factionId && state.battleContact.day === state.day;
+  if (type === "battle" && state.factions[factionId] && !sameScout) {
+    state.battleContact = { ...rollContact({ situation: "faction", day: state.day, faction: state.factions[factionId] }), day: state.day };
   }
   notify();
 }
@@ -1047,7 +1051,7 @@ export function tradeFaction(factionId, itemId, direction) {
     direction,
   });
   toast(result.message);
-  if (result.ok) state.logs.unshift({ day: state.day, type: "good", text: `${faction.name}: ${result.message}` });
+  if (result.ok) state.logs.unshift({ day: state.day, type: "", text: `${faction.name}: ${result.message}` });
   notify();
 }
 
@@ -1198,7 +1202,7 @@ export function toggleBattleMember(memberId) {
   if (index >= 0) state.battleTeam.splice(index, 1);
   else if (state.battleTeam.length < 5) {
     const member = state.members.find((item) => item.id === id);
-    const blocked = expeditionBlockReason(member);
+    const blocked = member.contract?.factionId === state.battleFactionId ? "고용주 세력과는 싸우지 않겠다고 합니다" : expeditionBlockReason(member);
     if (blocked) {
       toast(`${member.name}: ${blocked}`);
       notify();
@@ -1216,12 +1220,26 @@ export function setBattleTactic(tactic) {
 
 export function startFactionBattle(factionId) {
   const faction = state.factions[factionId];
-  const members = state.battleTeam.map((id) => state.members.find((member) => member.id === id)).filter(Boolean);
+  const members = state.battleTeam
+    .map((id) => state.members.find((member) => member.id === id))
+    .filter((member) => member && member.contract?.factionId !== factionId);
   if (!faction || members.length < 2) {
     toast("전투에는 최소 2명이 필요합니다.");
     notify();
     return;
   }
+  if (faction.lastBattleDay === state.day) {
+    toast(`오늘은 이미 ${faction.name}과(와) 싸웠습니다.`);
+    notify();
+    return;
+  }
+  if (state.battleArmed !== factionId) {
+    state.battleArmed = factionId;
+    notify();
+    return;
+  }
+  state.battleArmed = null;
+  members.forEach((member) => { member.fatigue = Math.min(100, member.fatigue + 15); });
   const contact = state.battleContact?.factionId === factionId
     ? state.battleContact
     : rollContact({ situation: "faction", day: state.day, faction });
@@ -1525,7 +1543,6 @@ function resolveBanditNight(contact, watchers, watchScore, day) {
   const total = Math.round(watchScore) + d1 + d2;
   const target = contact.power + 4;
   const margin = total - target;
-  const roll = `경계 ${Math.round(watchScore)} + 주사위 ${d1}+${d2} = ${total} / 강도 ${target}`;
   const who = `강도 ${contact.count}명`;
   if (margin >= 4) {
     const ammo = random(1, 3);
@@ -1533,11 +1550,11 @@ function resolveBanditNight(contact, watchers, watchScore, day) {
     state.resources.ammo += ammo;
     state.resources.silver += silver;
     watchers.forEach((member) => applyMood(member, 2, "강도 검거", day));
-    return { type: "good", text: `${who}을 붙잡았다. 탄약 ${ammo}, 은 ${silver}을 압수했다. (${roll})` };
+    return { type: "good", text: `${who}을 붙잡았다. 탄약 ${ammo}, 은 ${silver}을 압수했다.` };
   }
   if (margin >= 0) {
     watchers.forEach((member) => { member.fatigue = Math.min(100, member.fatigue + 5); });
-    return { type: "good", text: `${who}을 쫓아냈다. 잃은 것은 없다. (${roll})` };
+    return { type: "good", text: `${who}을 쫓아냈다. 잃은 것은 없다.` };
   }
   const food = Math.min(state.resources.food, random(2, 4) + contact.count);
   const material = Math.min(state.resources.material, random(1, 3));
@@ -1550,9 +1567,9 @@ function resolveBanditNight(contact, watchers, watchScore, day) {
     const victim = weightedPick(watchers, injuryChanceFactor);
     const injury = createInjury(2, false);
     const injuryResult = addInjury(victim, injury, random(6, 10), day);
-    return { type: "bad", text: `${who}을 잡으려다 실패했다. ${victim.name}이(가) 다쳤다(${injury.name}, 체력 ${injuryResult.damage}).${stolenText} (${roll})` };
+    return { type: "bad", text: `${who}을 잡으려다 실패했다. ${victim.name}이(가) 다쳤다(${injury.name}, 체력 ${injuryResult.damage}).${stolenText}` };
   }
-  return { type: "bad", text: `${who}을 놓쳤다.${stolenText} (${roll})` };
+  return { type: "bad", text: `${who}을 놓쳤다.${stolenText}` };
 }
 
 function resolveNightPush(event) {
@@ -1996,7 +2013,7 @@ export function acceptRecruit() {
   const member = offer.member;
   const affiliation = offer.affiliation;
   if (affiliation.id) {
-    state.factions[affiliation.id].relation = -50;
+    state.factions[affiliation.id].relation = Math.min(state.factions[affiliation.id].relation, -50);
     member.history = [`${state.day}일 차, ${affiliation.name}에서 넘어와 합류했다.`];
   } else if (offer.source === "refugees") {
     state.members.forEach((person) => applyMood(person, 2, "난민 영입", state.day));
